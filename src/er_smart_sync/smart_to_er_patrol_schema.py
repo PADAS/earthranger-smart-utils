@@ -197,7 +197,7 @@ def login_only_employees(bundle: Bundle) -> list:
     as the `smart` admin every SMART install creates. They are accounts, not
     rangers. A login that is a leg member stays a subject: sites record shared
     admin logins as patrol members, and the patrol import needs them."""
-    members = bundle.member_uuids()
+    members = bundle.member_uuids() | bundle.incident_observer_uuids()
     return [
         e
         for e in bundle.reference.employees
@@ -207,10 +207,10 @@ def login_only_employees(bundle: Bundle) -> list:
 
 def build_subjects(bundle: Bundle) -> list:
     """One subject per employee that has a leg membership or an active employment,
-    except SMART logins that never patrolled (login_only_employees). A member
-    missing from the employee list (deleted staff) gets a subject named by its
-    uuid."""
-    members = bundle.member_uuids()
+    or recorded an independent incident, except SMART logins that did neither
+    (login_only_employees). A member missing from the employee list (deleted
+    staff) gets a subject named by its uuid."""
+    members = bundle.member_uuids() | bundle.incident_observer_uuids()
     known = {e.uuid for e in bundle.reference.employees}
     accounts = {e.uuid for e in login_only_employees(bundle)}
     out = []

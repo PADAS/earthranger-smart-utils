@@ -14,16 +14,20 @@ tracks.json, which is read whole, as it always was.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import jsonschema
 
-SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+# 3 is 2 with incidents.json: independent incidents, waypoints recorded outside
+# any patrol. A bundle says 3 only when it has some.
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
 SCHEMA_PATH = Path(__file__).with_name("schema.json")
 FILES = ("manifest", "reference", "patrols", "tracks")  # version 1
 FILES_V2 = ("manifest", "reference", "patrols", "tracks.index")
+FILES_V3 = FILES_V2 + ("incidents",)
 TRACKS_JSONL = "tracks.jsonl"
 
 
@@ -255,6 +259,30 @@ class Bundle:
     patrols: list
     tracks: TrackStore
     language: str
+    incidents: list = field(default_factory=list)
+    # Where a file the bundle lists but does not hold is fetched from: given the
+    # attachment (its uuid, filename and path), returns a local copy or None.
+    # An incident's files can be far more than fits beside a bundle, so whoever
+    # wrote the bundle may store them apart; the caller that knows where sets this.
+    # The copy is uploaded under its own file name, so it must be named as the
+    # attachment is (a["filename"]); it is deleted once it has been sent.
+    attachment_fetcher: Any = None
+
+    @contextmanager
+    def attachment_file(self, a: dict):
+        """The local file for one attachment, or None when there is none: the
+        bundle's own copy, else one fetched for the length of the `with` and
+        removed after it."""
+        path = self.path / a["path"]
+        if path.is_file():
+            yield path
+            return
+        fetched = self.attachment_fetcher(a) if self.attachment_fetcher else None
+        try:
+            yield Path(fetched) if fetched is not None else None
+        finally:
+            if fetched is not None:
+                Path(fetched).unlink(missing_ok=True)
 
     @property
     def ca_uuid(self) -> str:
@@ -282,6 +310,26 @@ class Bundle:
                 return v
         return key or ""
 
+    def waypoints(self):
+        """Every waypoint with observations to import: each patrol's, then the
+        independent incidents."""
+        for p in self.patrols:
+            for leg in p["legs"]:
+                yield from leg["waypoints"]
+        yield from self.incidents
+
+    def incident_observer_uuids(self) -> set:
+        """Who recorded the independent incidents. An incident has no leg whose
+        members could stand in as its reporter, so each of these needs a
+        subject of its own."""
+        return {
+            o["employee_uuid"]
+            for w in self.incidents
+            for g in w["observation_groups"]
+            for o in g["observations"]
+            if o.get("employee_uuid")
+        }
+
     def member_uuids(self) -> set:
         return {
             m["employee_uuid"]
@@ -305,9 +353,7 @@ class Bundle:
         """SMART category hkeys (with trailing dot) that observations use."""
         return {
             o["category_hkey"]
-            for p in self.patrols
-            for leg in p["legs"]
-            for w in leg["waypoints"]
+            for w in self.waypoints()
             for g in w["observation_groups"]
             for o in g["observations"]
             if o.get("category_hkey")
@@ -356,9 +402,9 @@ def load_bundle(path: Path, *, language: str | None = None) -> Bundle:
             )
     else:
         version = 1  # _read reports the missing manifest
-    names = FILES_V2 if version == 2 else FILES
+    names = FILES_V3 if version == 3 else FILES_V2 if version == 2 else FILES
     docs = {name: _read(path, name, schema, names) for name in names}
-    if version == 2:  # the tracks stay on disk; only their index is read
+    if version >= 2:  # the tracks stay on disk; only their index is read
         tracks = TrackStore.from_files(
             path / TRACKS_JSONL, docs["tracks.index"], schema
         )
@@ -419,4 +465,5 @@ def load_bundle(path: Path, *, language: str | None = None) -> Bundle:
         patrols=docs["patrols"]["patrols"],
         tracks=tracks,
         language=lang,
+        incidents=docs["incidents"]["incidents"] if "incidents" in docs else [],
     )

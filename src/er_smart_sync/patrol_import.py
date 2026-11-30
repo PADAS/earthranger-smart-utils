@@ -19,6 +19,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -51,6 +52,7 @@ class ImportOptions:
     limit: int | None = None
     skip_events: bool = False
     skip_tracks: bool = False
+    skip_incidents: bool = False
     allow_blocking: bool = False
     event_type_prefix: str | None = None
     event_type_version: str = "v2"
@@ -69,10 +71,12 @@ class ImportResult:
         False  # a stop event ended the run before every patrol was tried
     )
     counts: Counter = field(default_factory=Counter)
+    incidents_imported: list = field(default_factory=list)
+    incidents_failed: dict = field(default_factory=dict)
 
     @property
     def exit_code(self) -> int:
-        return 2 if self.stopped else 1 if self.failed else 0
+        return 2 if self.stopped else 1 if self.failed or self.incidents_failed else 0
 
 
 def select_patrols(bundle: Bundle, opts: ImportOptions) -> list:
@@ -336,40 +340,116 @@ def _import_events(
         )
 
 
-def _attach(api, bundle, wp, w, on_site, attached, ledger, patrol, counts) -> None:
-    if not (wp.attachments and wp.events) or w["uuid"] in attached:
-        return
-    first_id = wp.events[0]["id"]
-    first = on_site.get(first_id)
-    if first is None:  # existing event: its file list guards a ledger-less re-run
-        first = api.get_event(first_id) or {}
-    have = {f.get("filename") for f in first.get("files") or []}
-    for a in wp.attachments:
-        path = bundle.path / a["path"]
-        if path.name in have or a.get("filename") in have:
+def _attach_files(api, bundle, event_id, files, on_site, counts, what: str) -> None:
+    """Put one event's files on it, but for those it already has. `what`
+    names the patrol or incident in the log."""
+    event = on_site.get(event_id)
+    if event is None:  # existing event: its file list guards a ledger-less re-run
+        event = api.get_event(event_id) or {}
+    have = {f.get("filename") for f in event.get("files") or []}
+    for a in files:
+        if Path(a["path"]).name in have or a.get("filename") in have:
             counts["attachments_existing"] += 1
             continue
-        if not path.is_file():
-            counts["attachments_missing"] += 1
-            logger.warning(
-                "patrol %s: attachment missing from the bundle: %s",
-                patrol.get("id"),
-                path,
-            )
-            continue
-        if (
-            path.stat().st_size == 0
-        ):  # SMART kept a zero-length photo; ER rejects an empty upload
-            counts["attachments_empty"] += 1
-            logger.warning(
-                "patrol %s: attachment is empty in the bundle: %s",
-                patrol.get("id"),
-                path,
-            )
-            continue
-        api.attach_file(first_id, str(path), a.get("filename", ""))
-        counts["attachments_posted"] += 1
+        with bundle.attachment_file(a) as path:
+            if path is None:
+                counts["attachments_missing"] += 1
+                logger.warning("%s: attachment missing from the bundle: %s", what, a["path"])
+                continue
+            if (
+                path.stat().st_size == 0
+            ):  # SMART kept a zero-length photo; ER rejects an empty upload
+                counts["attachments_empty"] += 1
+                logger.warning("%s: attachment is empty in the bundle: %s", what, a["path"])
+                continue
+            # under the name SMART has: a fetched copy may be stored under another
+            api.attach_file(event_id, str(path), a.get("filename", ""))
+            counts["attachments_posted"] += 1
+
+
+def _attach(api, bundle, wp, w, on_site, attached, ledger, patrol, counts) -> None:
+    """A waypoint's files go on its first event, and an observation's own on
+    that observation's event."""
+    files = wp.files()
+    if not files or w["uuid"] in attached:
+        return
+    for event_id, mine in files:
+        _attach_files(api, bundle, event_id, mine, on_site, counts, f"patrol {patrol.get('id')}")
     ledger.add_id(patrol["uuid"], "attached", w["uuid"])
+
+
+# ---- independent incidents: a waypoint's events, on no patrol
+
+INCIDENT_BATCH = 20   # incidents written, and recorded in the ledger, together
+
+
+def select_incidents(bundle: Bundle, opts: ImportOptions) -> list:
+    """The incidents this run is for. Naming patrols (--patrol) asks for those
+    patrols and nothing else; the dates select an incident by its own."""
+    if opts.skip_incidents or opts.skip_events or opts.patrols:
+        return []
+    out = []
+    for w in bundle.incidents:
+        day = date.fromisoformat(w["time"][:10]) if w.get("time") else None
+        if opts.since and (day is None or day < opts.since):
+            continue
+        if opts.until and (day is None or day > opts.until):
+            continue
+        out.append(w)
+    return out
+
+
+def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> dict:
+    """Write a batch of incidents: every event of the batch in as few lists as
+    possible, then each event's files. Returns {incident uuid: error} for
+    those that did not land whole; the rest are recorded done.
+
+    Nothing is read first. An event already on the site answers the list with
+    das's duplicate-id 500, and the list is then redone one event at a time,
+    where each duplicate is read and kept (_post_event_lists)."""
+    errors: dict = {}
+    plans = []
+    for w in batch:
+        if not w.get("time"):
+            errors[w["uuid"]] = "the incident has no time; EarthRanger needs one for an event"
+            continue
+        wp = build_waypoint(bundle, w, None, ns, resolver, None)
+        if wp is None:
+            counts["incidents_without_observations"] += 1
+            plans.append((w, None))
+            continue
+        counts["observations_unmapped"] += len(wp.unmapped)
+        plans.append((w, wp))
+    parents = [wp.parent for _, wp in plans if wp and wp.parent]
+    children = [ev for _, wp in plans if wp for ev in wp.events]
+    on_site, failed = _post_event_lists(api, parents, counts, "incidents")
+    more, more_failed = _post_event_lists(api, children, counts, "incidents")
+    on_site.update(more)
+    failed = set(failed) | set(more_failed)
+    done = []
+    for w, wp in plans:
+        if wp is None:
+            done.append(w["uuid"])
+            continue
+        bad = [e["id"] for e in ([wp.parent] if wp.parent else []) + wp.events if e["id"] in failed]
+        if bad:
+            errors[w["uuid"]] = f"{len(bad)} event(s) rejected by EarthRanger: {', '.join(bad[:5])}"
+            continue
+        try:
+            attached = ledger.incident_attached(w["uuid"])
+            for event_id, mine in wp.files():
+                if event_id in attached:
+                    continue
+                _attach_files(api, bundle, event_id, mine, on_site, counts, f"incident {w.get('id')}")
+                ledger.add_incident_attached(w["uuid"], event_id)
+        except Exception as e:  # one incident's files must not stop the others
+            logger.exception("incident %s: attachments failed", w.get("id"))
+            errors[w["uuid"]] = f"{type(e).__name__}: {e}"
+            continue
+        done.append(w["uuid"])
+    ledger.mark_incidents(done)
+    counts["incidents_imported"] += len(done)
+    return errors
 
 
 def _get_or_create_source(api, mid: str, member_uuid: str, sources: dict, lock) -> str:
@@ -500,6 +580,13 @@ def run_import(
     if report.blocking and not opts.allow_blocking:
         result.stopped = True
         return result
+    incidents = select_incidents(bundle, opts)
+    if report.blocking and incidents:
+        # --allow-blocking skips the patrols a finding names. A finding that
+        # blocks the site names every patrol, and which kind this is can no
+        # longer be told here, so with any blocking finding no incident is written
+        result.counts["incidents_blocked"] = len(incidents)
+        incidents = []
     reasons: dict = {}
     for f in report.blocking:
         for p in f.affected_patrols:
@@ -541,6 +628,15 @@ def run_import(
 
     already = sum(1 for p in selected if want <= ledger.stages(p["uuid"]))
     result.counts["already_imported"] = already
+    incidents_done = ledger.incidents_done()
+    incidents_todo = [w for w in incidents if w["uuid"] not in incidents_done]
+    if opts.limit:   # --limit counts incidents still to do too, on their own
+        incidents_todo = incidents_todo[: opts.limit]
+    if incidents:
+        result.counts["incidents_already_imported"] = len(incidents) - len(
+            [w for w in incidents if w["uuid"] not in incidents_done]
+        )
+    incident_reasons: dict = {}
     reasons: dict = {}
     workers = max(1, opts.workers)
     local = threading.local()
@@ -617,6 +713,72 @@ def run_import(
         pool.shutdown(wait=True)
         return complete
 
+    def run_incidents() -> bool:
+        """Write the incidents, a batch at a time. False when a stop ended it
+        before every incident was tried."""
+        tally = {
+            "phase": "incidents",
+            "total": len(incidents),
+            "done": len(incidents) - len(incidents_todo) if not opts.limit else 0,
+            "failed": 0,
+            "already_imported": result.counts.get("incidents_already_imported", 0),
+            "phase_skipped": 0,
+        }
+        if opts.limit:
+            tally["total"] = len(incidents_todo)
+        if progress:
+            progress(dict(tally))
+        batches = [
+            incidents_todo[i : i + INCIDENT_BATCH]
+            for i in range(0, len(incidents_todo), INCIDENT_BATCH)
+        ]
+
+        def one(batch):
+            if stop is not None and stop.is_set():
+                return None
+            client = api
+            if workers > 1 and api_factory is not None:
+                if not hasattr(local, "api"):
+                    local.api = api_factory()
+                client = local.api
+            counts: Counter = Counter()
+            try:
+                errors = _import_incident_batch(client, bundle, batch, ns, resolver, ledger, counts)
+            except Exception as e:  # a batch's failure must not stop the run
+                logger.exception("incidents: a batch failed")
+                errors = {w["uuid"]: f"{type(e).__name__}: {e}" for w in batch}
+            return batch, counts, errors
+
+        def record(outcome):
+            batch, counts, errors = outcome
+            result.counts.update(counts)
+            incident_reasons.update(errors)
+            tally["done"] += len(batch)
+            tally["failed"] += len(errors)
+            if progress:
+                progress(dict(tally))
+
+        if workers == 1 or api_factory is None:
+            for batch in batches:
+                outcome = one(batch)
+                if outcome is None:
+                    return False
+                record(outcome)
+            return True
+        complete = True
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            for outcome in pool.map(one, batches):
+                if outcome is None:
+                    complete = False
+                    continue
+                record(outcome)
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
+        return complete
+
     try:
         # inside the try: whatever fails after this, the finally retires them
         _reactivate(api, ledger, subjects, todo)
@@ -625,6 +787,9 @@ def run_import(
         # every patrol's events before any track: a large batch of points
         # slows the event writes that follow it (docs: load-performance)
         finished = run_phase("events", want - {"tracks"})
+        if finished and incidents:
+            # events too, so before the tracks for the same reason
+            finished = run_incidents()
         if finished and "tracks" in want:
             finished = run_phase("tracks", {"tracks"})
         result.stopped_early = not finished
@@ -636,19 +801,30 @@ def run_import(
         for p in selected
         if p["uuid"] not in reasons and want <= ledger.stages(p["uuid"])
     ]
+    result.incidents_failed = dict(incident_reasons)
+    now_done = ledger.incidents_done()
+    result.incidents_imported = [w["uuid"] for w in incidents if w["uuid"] in now_done]
     return result
 
 
 def format_result(result: ImportResult, bundle: Bundle) -> str:
     ids = {p["uuid"]: p.get("id") or p["uuid"] for p in bundle.patrols}
+    ids.update({w["uuid"]: w.get("id") or w["uuid"] for w in bundle.incidents})
     lines = [
         f"Imported {len(result.imported)}, skipped {len(result.skipped)}, "
         f"failed {len(result.failed)} patrol(s)."
     ]
+    if bundle.incidents:
+        lines.append(
+            f"Imported {len(result.incidents_imported)} of {len(bundle.incidents)} "
+            f"incident(s), failed {len(result.incidents_failed)}."
+        )
     for k, v in sorted(result.counts.items()):
         lines.append(f"  {k}: {v}")
     for u, why in result.skipped.items():
         lines.append(f"skipped {ids.get(u, u)}: {why}")
     for u, why in result.failed.items():
         lines.append(f"FAILED {ids.get(u, u)}: {why}")
+    for u, why in result.incidents_failed.items():
+        lines.append(f"FAILED incident {ids.get(u, u)}: {why}")
     return "\n".join(lines)

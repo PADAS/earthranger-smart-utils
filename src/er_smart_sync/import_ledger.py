@@ -69,6 +69,47 @@ class ImportLedger:
             self._site["reactivated"] = list(ids)
             self._save()
 
+    # ---- independent incidents: one stage each, kept apart from the patrols
+    # so that counting patrols by their stages is not thrown by them
+    def _incidents(self) -> dict:
+        return self._site.setdefault("incidents", {})
+
+    def incident_done(self, incident_uuid: str) -> bool:
+        with self._lock:
+            return bool(
+                self._site.get("incidents", {}).get(incident_uuid, {}).get("done")
+            )
+
+    def incidents_done(self) -> set:
+        with self._lock:
+            return {
+                u for u, e in self._site.get("incidents", {}).items() if e.get("done")
+            }
+
+    def incident_attached(self, incident_uuid: str) -> set:
+        """The events of an incident not yet done whose files are on the site."""
+        with self._lock:
+            return set(
+                self._site.get("incidents", {})
+                .get(incident_uuid, {})
+                .get("attached", [])
+            )
+
+    def add_incident_attached(self, incident_uuid: str, event_id: str) -> None:
+        with self._lock:
+            e = self._incidents().setdefault(incident_uuid, {})
+            e.setdefault("attached", [])
+            if event_id not in e["attached"]:
+                e["attached"].append(event_id)
+                self._save()
+
+    def mark_incidents(self, incident_uuids: list) -> None:
+        """Several at once: one write of the file, not one per incident."""
+        with self._lock:
+            for u in incident_uuids:
+                self._incidents()[u] = {"done": True}
+            self._save()
+
     def _save(self) -> None:
         if self.read_only:
             return

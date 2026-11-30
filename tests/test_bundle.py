@@ -67,9 +67,9 @@ def test_unknown_language_lists_available():
 def test_schema_violation_and_version(tmp_path):
     shutil.copytree(FIXTURE, tmp_path / "b")
     m = json.loads((tmp_path / "b" / "manifest.json").read_text())
-    m["bundle_schema_version"] = 3
+    m["bundle_schema_version"] = 4
     (tmp_path / "b" / "manifest.json").write_text(json.dumps(m))
-    with pytest.raises(BundleError, match="bundle_schema_version 3.*versions 1 and 2"):
+    with pytest.raises(BundleError, match="bundle_schema_version 4.*versions 1 and 2 and 3"):
         load_bundle(tmp_path / "b")
     m["bundle_schema_version"] = 1
     tz = m.pop("timezone")

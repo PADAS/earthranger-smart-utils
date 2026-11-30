@@ -173,6 +173,19 @@ class WaypointPlan:
     events: list
     attachments: list
     unmapped: list
+    # event id -> the files of that event's own observation
+    observation_attachments: dict = field(default_factory=dict)
+
+    def files(self) -> list:
+        """(event id, attachments) for each event that has files to carry: an
+        observation's own go on its event, and the waypoint's go on the first."""
+        out = []
+        for i, ev in enumerate(self.events):
+            own = list(self.observation_attachments.get(ev["id"]) or [])
+            mine = (list(self.attachments) if i == 0 else []) + own
+            if mine:
+                out.append((ev["id"], mine))
+        return out
 
 
 SUBJECT_CONTENT_TYPE = "observations.subject"
@@ -197,21 +210,28 @@ def leg_fallback_subject(leg: dict, resolver: Resolver) -> str | None:
 def build_waypoint(
     bundle: Bundle,
     w: dict,
-    segment_id: str,
+    segment_id: str | None,
     ns,
     resolver: Resolver,
     fallback_time: str | None,
     fallback_subject: str | None = None,
 ) -> WaypointPlan | None:
     """fallback_subject reports an observation whose own observer has no
-    subject (see leg_fallback_subject)."""
+    subject (see leg_fallback_subject). segment_id is None for an independent
+    incident: the same events, on no patrol."""
     observations = [(g, o) for g in w["observation_groups"] for o in g["observations"]]
     if not observations:
         return None
-    base: dict = {
-        "time": w.get("time") or fallback_time,
-        "patrol_segments": [segment_id],
-    }
+    base: dict = {"time": w.get("time") or fallback_time}
+    incident = segment_id is None
+    if not incident:
+        base["patrol_segments"] = [segment_id]
+    # what of the waypoint itself each of its events carries
+    smart = {"waypoint_uuid": w["uuid"]}
+    if incident:
+        smart["incident_id"] = w.get("id")
+        if w.get("incident_type"):
+            smart["incident_type"] = w["incident_type"]
     if w.get("location"):
         lon, lat = w["location"]
         base["location"] = {"latitude": lat, "longitude": lon}
@@ -221,10 +241,10 @@ def build_waypoint(
             **base,
             "id": er_id(ns, "incident", w["uuid"]),
             "event_type": resolver.collection_type,
-            "title": f"SMART waypoint {w.get('id') or w['uuid']}",
-            "event_details": {"smart_": {"waypoint_uuid": w["uuid"]}},
+            "title": f"SMART {'incident' if incident else 'waypoint'} {w.get('id') or w['uuid']}",
+            "event_details": {"smart_": dict(smart)},
         }
-    events, unmapped = [], []
+    events, unmapped, own_files = [], [], {}
     for g, o in observations:
         etype = resolver.event_types.get(o["category_hkey"])
         if not etype:
@@ -236,7 +256,7 @@ def build_waypoint(
             if event_value(a) is not None
         }
         details["smart_"] = {
-            "waypoint_uuid": w["uuid"],
+            **smart,
             "observation_uuid": o["uuid"],
             "group_uuid": g["uuid"],
         }
@@ -251,11 +271,13 @@ def build_waypoint(
             ev["reported_by"] = rb
         if parent:
             ev["collection"] = {"id": parent["id"]}
+        if o.get("attachments"):
+            own_files[ev["id"]] = list(o["attachments"])
         events.append(ev)
     if parent and events and events[0].get("reported_by"):
         parent["reported_by"] = events[0]["reported_by"]   # the group reports as its first observation
     return WaypointPlan(
-        w["uuid"], parent, events, list(w.get("attachments") or []), unmapped
+        w["uuid"], parent, events, list(w.get("attachments") or []), unmapped, own_files
     )
 
 

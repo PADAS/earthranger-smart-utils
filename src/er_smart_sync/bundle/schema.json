@@ -22,7 +22,7 @@
     "manifest": {
       "type": "object",
       "properties": {
-        "bundle_schema_version": {"type": "integer", "enum": [1, 2]},
+        "bundle_schema_version": {"type": "integer", "enum": [1, 2, 3]},
         "generated_at": {"$ref": "#/$defs/timestamp"},
         "generator": {"type": "object", "properties": {"name": {"type": "string"}, "version": {"type": "string"}}, "required": ["name", "version"]},
         "source": {"type": "object", "properties": {"kind": {"enum": ["backup", "export", null]}, "file": {"type": ["string", "null"]}, "smart_version": {"type": ["string", "null"]}}, "required": ["kind", "file", "smart_version"]},
@@ -30,7 +30,7 @@
         "timezone": {"type": "object", "properties": {"name": {"type": "string"}, "source": {"enum": ["configured", "inferred", "default"]}}, "required": ["name", "source"]},
         "default_language": {"type": "string"},
         "languages": {"type": "array", "items": {"$ref": "#/$defs/language"}},
-        "counts": {"type": "object", "properties": {"patrols": {"type": "integer"}, "legs": {"type": "integer"}, "leg_days": {"type": "integer"}, "waypoints": {"type": "integer"}, "observations": {"type": "integer"}, "tracks": {"type": "integer"}, "track_points": {"type": "integer"}, "employees": {"type": "integer"}, "attachments": {"type": "integer"}}, "required": ["patrols", "legs", "leg_days", "waypoints", "observations", "tracks", "track_points", "employees", "attachments"]},
+        "counts": {"type": "object", "properties": {"patrols": {"type": "integer"}, "legs": {"type": "integer"}, "leg_days": {"type": "integer"}, "waypoints": {"type": "integer"}, "observations": {"type": "integer"}, "tracks": {"type": "integer"}, "track_points": {"type": "integer"}, "employees": {"type": "integer"}, "attachments": {"type": "integer"}, "incidents": {"type": "integer"}, "incident_observations": {"type": "integer"}, "incident_attachments": {"type": "integer"}}, "required": ["patrols", "legs", "leg_days", "waypoints", "observations", "tracks", "track_points", "employees", "attachments"]},
         "time_coverage": {"type": "object", "properties": {"leg_days": {"type": "integer"}, "track": {"type": "integer"}, "leg_day_times": {"type": "integer"}, "waypoints": {"type": "integer"}, "date_only": {"type": "integer"}}, "required": ["leg_days", "track", "leg_day_times", "waypoints", "date_only"]},
         "warnings": {"type": "array", "items": {"type": "string"}}
       },
@@ -59,16 +59,18 @@
                      "value": {}, "label": {"type": ["string", "null"]}, "labels": {"type": "array", "items": {"type": ["string", "null"]}}},
       "required": ["key", "type", "value"]
     },
+    "attachment": {"type": "object", "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "filename": {"type": "string"}, "path": {"type": "string"}}, "required": ["uuid", "filename", "path"]},
     "observation": {
       "type": "object",
-      "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "category_key": {"type": "string"}, "category_hkey": {"type": "string"}, "employee_uuid": {"$ref": "#/$defs/uuid_or_null"}, "attributes": {"type": "array", "items": {"$ref": "#/$defs/attribute_value"}}},
+      "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "category_key": {"type": "string"}, "category_hkey": {"type": "string"}, "employee_uuid": {"$ref": "#/$defs/uuid_or_null"}, "attributes": {"type": "array", "items": {"$ref": "#/$defs/attribute_value"}},
+                     "attachments": {"type": "array", "items": {"$ref": "#/$defs/attachment"}}},
       "required": ["uuid", "category_key", "category_hkey", "employee_uuid", "attributes"]
     },
     "waypoint": {
       "type": "object",
       "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "id": {"type": ["string", "null"]}, "leg_day_uuid": {"$ref": "#/$defs/uuid"}, "time": {"$ref": "#/$defs/timestamp_or_null"},
                      "location": {"oneOf": [{"$ref": "#/$defs/lonlat"}, {"type": "null"}]}, "comment": {"type": ["string", "null"]}, "source": {"type": ["string", "null"]}, "last_modified_by_uuid": {"$ref": "#/$defs/uuid_or_null"},
-                     "attachments": {"type": "array", "items": {"type": "object", "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "filename": {"type": "string"}, "path": {"type": "string"}}, "required": ["uuid", "filename", "path"]}},
+                     "attachments": {"type": "array", "items": {"$ref": "#/$defs/attachment"}},
                      "observation_groups": {"type": "array", "items": {"type": "object", "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "observations": {"type": "array", "items": {"$ref": "#/$defs/observation"}}}, "required": ["uuid", "observations"]}}},
       "required": ["uuid", "id", "leg_day_uuid", "time", "location", "comment", "source", "last_modified_by_uuid", "attachments", "observation_groups"]
     },
@@ -92,6 +94,18 @@
       "required": ["uuid", "id", "patrol_type", "station_uuid", "team_uuid", "objective", "comment", "armed", "start_date", "end_date", "attributes", "legs"]
     },
     "patrols": {"type": "object", "properties": {"patrols": {"type": "array", "items": {"$ref": "#/$defs/patrol"}}}, "required": ["patrols"]},
+
+    "incident": {
+      "description": "An independent incident: a waypoint recorded on its own, outside any patrol. As a patrol's waypoint, without the leg day.",
+      "type": "object",
+      "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "id": {"type": ["string", "null"]}, "time": {"$ref": "#/$defs/timestamp_or_null"},
+                     "location": {"oneOf": [{"$ref": "#/$defs/lonlat"}, {"type": "null"}]}, "comment": {"type": ["string", "null"]}, "source": {"type": ["string", "null"]}, "last_modified_by_uuid": {"$ref": "#/$defs/uuid_or_null"},
+                     "incident_type": {"type": ["string", "null"]}, "configurable_model_uuid": {"$ref": "#/$defs/uuid_or_null"},
+                     "attachments": {"type": "array", "items": {"$ref": "#/$defs/attachment"}},
+                     "observation_groups": {"type": "array", "items": {"type": "object", "properties": {"uuid": {"$ref": "#/$defs/uuid"}, "observations": {"type": "array", "items": {"$ref": "#/$defs/observation"}}}, "required": ["uuid", "observations"]}}},
+      "required": ["uuid", "id", "time", "location", "comment", "source", "last_modified_by_uuid", "incident_type", "configurable_model_uuid", "attachments", "observation_groups"]
+    },
+    "incidents": {"type": "object", "properties": {"incidents": {"type": "array", "items": {"$ref": "#/$defs/incident"}}}, "required": ["incidents"]},
 
     "track": {
       "type": "object",
