@@ -18,7 +18,9 @@ from er_smart_sync.smart_to_er_patrols import Resolver, build_waypoint
 from tests.bundle_v2 import to_v2
 from tests.test_patrol_import import ENDPOINT, FIXTURE, FakeAPI
 
-OBSERVER = "0b5e7e00-0000-4000-8000-000000000001"  # recorded incidents, never patrolled
+OBSERVER = "0b5e7e00-0000-4000-8000-000000000001"
+# the one patrol attachment the demo bundle lists, and never held
+OTHER = "attachments/5d246feb-7793-40f8-8b48-62ca83db67b2/carcass.jpg"  # recorded incidents, never patrolled
 
 
 def _u(n: int) -> str:
@@ -486,7 +488,7 @@ def test_a_file_the_bundle_lists_but_does_not_hold_is_fetched_sent_and_removed(
         if a["filename"] not in kept:
             return None
         out = tmp_path / "fetched" / a["uuid"] / a["filename"]
-        out.parent.mkdir(parents=True)
+        out.parent.mkdir(parents=True, exist_ok=True)  # the folder outlives the copy
         out.write_bytes(kept[a["filename"]])
         return out
 
@@ -503,7 +505,10 @@ def test_a_file_the_bundle_lists_but_does_not_hold_is_fetched_sent_and_removed(
     api.attach_file = attach
     res = run(api, b, tmp_path, skip_tracks=True)
     assert res.exit_code == 0 and sent == kept and res.counts["attachments_posted"] == 2
-    assert sorted(asked) == sorted(f"attachments/{first['uuid']}/{n}" for n in kept)
+    mine = [p for p in asked if first["uuid"] in p]
+    assert sorted(mine) == sorted(f"attachments/{first['uuid']}/{n}" for n in kept)
+    # the demo bundle lists one patrol attachment it never held: asked for too
+    assert [p for p in asked if p not in mine] == [OTHER]
     assert not any(p.is_file() for p in (tmp_path / "fetched").rglob("*")), (
         "each copy goes once it is sent"
     )
@@ -513,7 +518,7 @@ def test_a_file_the_bundle_lists_but_does_not_hold_is_fetched_sent_and_removed(
     api2 = site(b)
     res = run(api2, b, tmp_path, skip_tracks=True)
     assert (
-        res.counts["attachments_missing"] == 1
+        res.counts["attachments_missing"] == 2  # with the demo bundle's own
         and res.counts["attachments_posted"] == 1
         and res.exit_code == 0
     )
@@ -525,5 +530,5 @@ def test_without_a_fetcher_a_file_the_bundle_lacks_is_missing_as_before(tmp_path
     (d / "attachments" / b.incidents[0]["uuid"] / "scene.jpg").unlink()
     res = run(site(b), b, tmp_path, skip_tracks=True)
     assert (
-        res.counts["attachments_missing"] == 1 and res.counts["attachments_posted"] == 1
-    )
+        res.counts["attachments_missing"] == 2 and res.counts["attachments_posted"] == 1
+    ), "the one removed here, and the demo bundle's own"
