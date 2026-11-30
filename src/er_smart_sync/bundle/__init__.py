@@ -14,6 +14,7 @@ tracks.json, which is read whole, as it always was.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -259,6 +260,29 @@ class Bundle:
     tracks: TrackStore
     language: str
     incidents: list = field(default_factory=list)
+    # Where a file the bundle lists but does not hold is fetched from: given the
+    # attachment (its uuid, filename and path), returns a local copy or None.
+    # An incident's files can be far more than fits beside a bundle, so whoever
+    # wrote the bundle may store them apart; the caller that knows where sets this.
+    # The copy is uploaded under its own file name, so it must be named as the
+    # attachment is (a["filename"]); it is deleted once it has been sent.
+    attachment_fetcher: Any = None
+
+    @contextmanager
+    def attachment_file(self, a: dict):
+        """The local file for one attachment, or None when there is none: the
+        bundle's own copy, else one fetched for the length of the `with` and
+        removed after it."""
+        path = self.path / a["path"]
+        if path.is_file():
+            yield path
+            return
+        fetched = self.attachment_fetcher(a) if self.attachment_fetcher else None
+        try:
+            yield Path(fetched) if fetched is not None else None
+        finally:
+            if fetched is not None:
+                Path(fetched).unlink(missing_ok=True)
 
     @property
     def ca_uuid(self) -> str:

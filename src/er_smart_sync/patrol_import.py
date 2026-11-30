@@ -19,6 +19,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -347,22 +348,23 @@ def _attach_files(api, bundle, event_id, files, on_site, counts, what: str) -> N
         event = api.get_event(event_id) or {}
     have = {f.get("filename") for f in event.get("files") or []}
     for a in files:
-        path = bundle.path / a["path"]
-        if path.name in have or a.get("filename") in have:
+        if Path(a["path"]).name in have or a.get("filename") in have:
             counts["attachments_existing"] += 1
             continue
-        if not path.is_file():
-            counts["attachments_missing"] += 1
-            logger.warning("%s: attachment missing from the bundle: %s", what, path)
-            continue
-        if (
-            path.stat().st_size == 0
-        ):  # SMART kept a zero-length photo; ER rejects an empty upload
-            counts["attachments_empty"] += 1
-            logger.warning("%s: attachment is empty in the bundle: %s", what, path)
-            continue
-        api.attach_file(event_id, str(path), a.get("filename", ""))
-        counts["attachments_posted"] += 1
+        with bundle.attachment_file(a) as path:
+            if path is None:
+                counts["attachments_missing"] += 1
+                logger.warning("%s: attachment missing from the bundle: %s", what, a["path"])
+                continue
+            if (
+                path.stat().st_size == 0
+            ):  # SMART kept a zero-length photo; ER rejects an empty upload
+                counts["attachments_empty"] += 1
+                logger.warning("%s: attachment is empty in the bundle: %s", what, a["path"])
+                continue
+            # under the name SMART has: a fetched copy may be stored under another
+            api.attach_file(event_id, str(path), a.get("filename", ""))
+            counts["attachments_posted"] += 1
 
 
 def _attach(api, bundle, wp, w, on_site, attached, ledger, patrol, counts) -> None:

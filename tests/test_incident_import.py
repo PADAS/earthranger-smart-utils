@@ -466,3 +466,64 @@ def test_a_category_only_incidents_use_is_mapped_to_its_event_type(tmp_path):
 
     (finding,) = check_collection_type(Ctx())
     assert finding.count == 1 and finding.examples == [Ctx.bundle.incidents[0]["uuid"]]
+
+
+def test_a_file_the_bundle_lists_but_does_not_hold_is_fetched_sent_and_removed(
+    tmp_path,
+):
+    """An incident's files can be stored apart from the bundle: far more than fits beside it."""
+    d = with_incidents(tmp_path)
+    first = json.loads((d / "incidents.json").read_text())["incidents"][0]
+    kept = {}
+    for f in (d / "attachments" / first["uuid"]).iterdir():
+        kept[f.name] = f.read_bytes()
+        f.unlink()
+    b = load_bundle(d)
+    asked, sent = [], {}
+
+    def fetch(a):
+        asked.append(a["path"])
+        if a["filename"] not in kept:
+            return None
+        out = tmp_path / "fetched" / a["uuid"] / a["filename"]
+        out.parent.mkdir(parents=True)
+        out.write_bytes(kept[a["filename"]])
+        return out
+
+    b.attachment_fetcher = fetch
+    api = site(b)
+    real = api.attach_file
+
+    def attach(event_id, filepath, comment=""):
+        sent[Path(filepath).name] = Path(
+            filepath
+        ).read_bytes()  # read while it is there
+        return real(event_id, filepath, comment)
+
+    api.attach_file = attach
+    res = run(api, b, tmp_path, skip_tracks=True)
+    assert res.exit_code == 0 and sent == kept and res.counts["attachments_posted"] == 2
+    assert sorted(asked) == sorted(f"attachments/{first['uuid']}/{n}" for n in kept)
+    assert not any(p.is_file() for p in (tmp_path / "fetched").rglob("*")), (
+        "each copy goes once it is sent"
+    )
+    # one that cannot be fetched is counted missing, as a file the bundle lacks is
+    kept.pop("scene.jpg")
+    (tmp_path / "ledger.json").unlink()
+    api2 = site(b)
+    res = run(api2, b, tmp_path, skip_tracks=True)
+    assert (
+        res.counts["attachments_missing"] == 1
+        and res.counts["attachments_posted"] == 1
+        and res.exit_code == 0
+    )
+
+
+def test_without_a_fetcher_a_file_the_bundle_lacks_is_missing_as_before(tmp_path):
+    d = with_incidents(tmp_path)
+    b = load_bundle(d)
+    (d / "attachments" / b.incidents[0]["uuid"] / "scene.jpg").unlink()
+    res = run(site(b), b, tmp_path, skip_tracks=True)
+    assert (
+        res.counts["attachments_missing"] == 1 and res.counts["attachments_posted"] == 1
+    )
