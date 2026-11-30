@@ -20,10 +20,13 @@ from typing import Any
 
 import jsonschema
 
-SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+# 3 is 2 with incidents.json: independent incidents, waypoints recorded outside
+# any patrol. A bundle says 3 only when it has some.
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
 SCHEMA_PATH = Path(__file__).with_name("schema.json")
 FILES = ("manifest", "reference", "patrols", "tracks")  # version 1
 FILES_V2 = ("manifest", "reference", "patrols", "tracks.index")
+FILES_V3 = FILES_V2 + ("incidents",)
 TRACKS_JSONL = "tracks.jsonl"
 
 
@@ -255,6 +258,7 @@ class Bundle:
     patrols: list
     tracks: TrackStore
     language: str
+    incidents: list = field(default_factory=list)
 
     @property
     def ca_uuid(self) -> str:
@@ -282,6 +286,26 @@ class Bundle:
                 return v
         return key or ""
 
+    def waypoints(self):
+        """Every waypoint with observations to import: each patrol's, then the
+        independent incidents."""
+        for p in self.patrols:
+            for leg in p["legs"]:
+                yield from leg["waypoints"]
+        yield from self.incidents
+
+    def incident_observer_uuids(self) -> set:
+        """Who recorded the independent incidents. An incident has no leg whose
+        members could stand in as its reporter, so each of these needs a
+        subject of its own."""
+        return {
+            o["employee_uuid"]
+            for w in self.incidents
+            for g in w["observation_groups"]
+            for o in g["observations"]
+            if o.get("employee_uuid")
+        }
+
     def member_uuids(self) -> set:
         return {
             m["employee_uuid"]
@@ -305,9 +329,7 @@ class Bundle:
         """SMART category hkeys (with trailing dot) that observations use."""
         return {
             o["category_hkey"]
-            for p in self.patrols
-            for leg in p["legs"]
-            for w in leg["waypoints"]
+            for w in self.waypoints()
             for g in w["observation_groups"]
             for o in g["observations"]
             if o.get("category_hkey")
@@ -356,9 +378,9 @@ def load_bundle(path: Path, *, language: str | None = None) -> Bundle:
             )
     else:
         version = 1  # _read reports the missing manifest
-    names = FILES_V2 if version == 2 else FILES
+    names = FILES_V3 if version == 3 else FILES_V2 if version == 2 else FILES
     docs = {name: _read(path, name, schema, names) for name in names}
-    if version == 2:  # the tracks stay on disk; only their index is read
+    if version >= 2:  # the tracks stay on disk; only their index is read
         tracks = TrackStore.from_files(
             path / TRACKS_JSONL, docs["tracks.index"], schema
         )
@@ -419,4 +441,5 @@ def load_bundle(path: Path, *, language: str | None = None) -> Bundle:
         patrols=docs["patrols"]["patrols"],
         tracks=tracks,
         language=lang,
+        incidents=docs["incidents"]["incidents"] if "incidents" in docs else [],
     )

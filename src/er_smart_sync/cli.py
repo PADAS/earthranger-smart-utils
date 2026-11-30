@@ -1157,9 +1157,10 @@ def patrol_preflight_cmd(
     multiple=True,
     help="A SMART patrol id or uuid (repeatable)",
 )
-@click.option("--limit", type=int, default=None, help="At most N patrols")
-@click.option("--skip-events", is_flag=True, help="Do not import waypoint events")
+@click.option("--limit", type=int, default=None, help="At most N patrols, and at most N independent incidents")
+@click.option("--skip-events", is_flag=True, help="Do not import waypoint events, nor independent incidents")
 @click.option("--skip-tracks", is_flag=True, help="Do not import track points")
+@click.option("--skip-incidents", is_flag=True, help="Do not import independent incidents (waypoints recorded outside any patrol)")
 @click.option(
     "--allow-blocking",
     is_flag=True,
@@ -1200,6 +1201,7 @@ def import_patrols_cmd(
     limit,
     skip_events,
     skip_tracks,
+    skip_incidents,
     allow_blocking,
     ledger_path,
     workers,
@@ -1270,6 +1272,7 @@ def import_patrols_cmd(
         limit=limit,
         skip_events=skip_events,
         skip_tracks=skip_tracks,
+        skip_incidents=skip_incidents,
         allow_blocking=allow_blocking,
         event_type_prefix=event_type_prefix,
         event_type_version=event_type_version or er.event_type_version,

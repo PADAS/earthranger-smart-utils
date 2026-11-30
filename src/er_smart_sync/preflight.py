@@ -209,6 +209,12 @@ def check_observers(ctx: PreflightContext) -> list:
                         if o.get("employee_uuid") not in with_subject:
                             bad.append(f"{p.get('id')}: observation {o['uuid']}")
                             affected.add(p["uuid"])
+    # an independent incident has no leg: only its own observer can report it
+    for w in ctx.bundle.incidents:
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o.get("employee_uuid") not in with_subject:
+                    bad.append(f"incident {w.get('id')}: observation {o['uuid']}")
     if not bad:
         return []
     return [
@@ -299,6 +305,7 @@ def run_preflight(
                 "uuid": ca.get("uuid"),
             },
             "patrols": len(bundle.patrols),
+            "incidents": len(bundle.incidents),
             "language": bundle.language,
             "timezone": bundle.manifest.timezone,
         },
@@ -734,6 +741,12 @@ def _observed_categories(bundle: Bundle) -> dict:
                     for o in g["observations"]:
                         if o.get("category_hkey"):
                             out.setdefault(o["category_hkey"], set()).add(p["uuid"])
+    # a category only independent incidents use is observed too; it names no patrol
+    for w in bundle.incidents:
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o.get("category_hkey"):
+                    out.setdefault(o["category_hkey"], set())
     return out
 
 
@@ -911,7 +924,12 @@ def check_collection_type(ctx: PreflightContext) -> list:
         for w in leg["waypoints"]
         if sum(len(g["observations"]) for g in w["observation_groups"]) > 1
     ]
-    if not multi:
+    incidents = [
+        w["uuid"]
+        for w in ctx.bundle.incidents
+        if sum(len(g["observations"]) for g in w["observation_groups"]) > 1
+    ]
+    if not multi and not incidents:
         return []
     ets = ctx.once(
         "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
@@ -928,12 +946,12 @@ def check_collection_type(ctx: PreflightContext) -> list:
         Finding.of(
             "collection_type",
             WARNING,
-            f"{len(multi)} waypoint(s) hold several observations but the site has "
+            f"{len(multi) + len(incidents)} waypoint(s) hold several observations but the site has "
             "no active collection event type, so their events import ungrouped",
             "Add or activate ER's incident_collection event type (EarthRanger "
             "admin > Event types) to group them; no other collection type is "
             "used.",
-            [w for _, w in multi],
+            [w for _, w in multi] + incidents,
             affected=[p for p, _ in multi],
         )
     ]
