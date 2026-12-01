@@ -491,6 +491,23 @@ def _roster_group_configured(api: ERPatrolAPI, config: dict, group: dict) -> boo
     return any(group["id"] in subtrees[m] for m in members)
 
 
+def _check_roster_group_configured(
+    api: ERPatrolAPI, stats: PatrolDatamodelStats, checklist: list, group: dict
+) -> None:
+    """Advisory: a failed read here is recorded and leaves the answer unknown,
+    and the subjects are still added to the group."""
+    try:
+        config = _patrol_config(api, stats, checklist)
+        if config and not _roster_group_configured(api, config, group):
+            checklist.append(_roster_group_unconfigured_item(group["name"]))
+    except Exception as e:
+        logger.warning("roster group configuration check failed: %s", e)
+        stats.errors.append(
+            f"roster group {group['name']!r}: could not check the patrol "
+            f"configuration lists it: {type(e).__name__}: {e}"
+        )
+
+
 def _roster_group_unconfigured_item(name: str) -> ChecklistItem:
     return ChecklistItem(
         "roster_group_unconfigured",
@@ -520,13 +537,7 @@ def _sync_roster(
             if group is None:
                 stats.errors.append(f"roster group {roster_group!r} not found")
             else:
-                config = _patrol_config(api, stats, checklist)
-                if config and not _roster_group_configured(api, config, group):
-                    checklist.append(
-                        _roster_group_unconfigured_item(
-                            group.get("name") or roster_group
-                        )
-                    )
+                _check_roster_group_configured(api, stats, checklist, group)
         else:
             members = _patrol_config(api, stats, checklist).get("members") or []
             if members:

@@ -450,7 +450,9 @@ def test_teams_and_named_roster_group(no_choice_writes, tmp_path):
     )
 
 
-def _roster_codes(config, *, flag=True, nested=None, forbid=(), groups=None):
+def _roster_codes(
+    config, *, flag=True, nested=None, forbid=(), groups=None, reject=(), errors=None
+):
     api = FakeAPI(
         flag=flag,
         schema=EMPTY_SCHEMA,
@@ -459,10 +461,13 @@ def _roster_codes(config, *, flag=True, nested=None, forbid=(), groups=None):
         forbid=forbid,
     )
     api.nested = nested or {}
+    api.reject = set(reject)
     r = run_patrol_datamodel(
         api, MagicMock(), load_bundle(FIXTURE), roster_group="Field staff"
     )
     assert r.stats.subjects_grouped == 6  # the subjects join the group either way
+    if errors is not None:
+        errors.extend(r.stats.errors)
     return [c.code for c in r.checklist]
 
 
@@ -479,6 +484,19 @@ def test_named_roster_group_the_patrol_configuration_covers(no_choice_writes):
     assert code not in _roster_codes(other, groups={"g9": "Field staff"})
     assert code not in _roster_codes(other, forbid={"subject_group_subtrees"})
     assert code not in _roster_codes(other, flag=False)
+
+
+@pytest.mark.parametrize("read", ["get_patrol_config", "subject_group_subtrees"])
+def test_a_failed_roster_configuration_check_still_groups_the_subjects(
+    no_choice_writes, read
+):
+    """The check is advisory: a server error or timeout on one of its reads is
+    recorded, claims nothing, and the subjects still join the group."""
+    other = {"teams": [], "members": [{"id": "g1", "name": "Everyone"}]}
+    errors: list = []
+    codes = _roster_codes(other, reject={read}, errors=errors)  # asserts 6 grouped
+    assert "roster_group_unconfigured" not in codes
+    assert any("could not check the patrol configuration" in e for e in errors)
 
 
 def test_replace_segment_schema(no_choice_writes):
