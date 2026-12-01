@@ -13,6 +13,8 @@ which carry the full commit-level history.
 
 ### Added
 
+**`patrol-datamodel` says when the roster group it was given is not in the patrol configuration.** The run adds the ranger subjects to the group named with `--roster-group`, and das accepts them as patrol members only when the patrol configuration lists that group, or a group it is nested under, among its member subject groups. When it does not, the checklist now carries a `roster_group_unconfigured` item that names the group and the admin page. Before, the first sign was `patrol-preflight` reporting every member as not on the roster.
+
 **The push reports how the site's event types differ from the model.** The statistics carry `event_type_differences`: one entry for each v2 event type the site has that the push would update, whether the mode updates it or leaves it. An entry names the event type and says what differs: its name, its active state, the fields only the site has (`site_only`), the fields only the model has (`smart_only`), the fields both have with different definitions (`changed`), and anything else (`other`). The CLI's summary prints the number of entries.
 
 ## 0.12.0 — 2026-11-19

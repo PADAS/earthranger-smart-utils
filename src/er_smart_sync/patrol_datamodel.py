@@ -41,6 +41,7 @@ CHECKLIST_ORDER = (
     "permission_subject_group",
     "team",
     "roster_group",
+    "roster_group_unconfigured",
     "patrol_type_icons",
     "station_names",
 )
@@ -475,6 +476,36 @@ def _deactivate_unplanned_subjects(
             _add_once(checklist, _subjects_permission_item())
 
 
+def _roster_group_configured(api: ERPatrolAPI, config: dict, group: dict) -> bool:
+    """Whether the patrol configuration's member groups cover this group: it is
+    listed, or it is nested under one that is. Unknown counts as covered."""
+    members = [m["id"] for m in config.get("members") or []]
+    if group["id"] in members:
+        return True
+    try:
+        subtrees = api.subject_group_subtrees()
+    except ERForbidden:
+        return True
+    if any(m not in subtrees for m in members):
+        return True  # a configured group this user cannot see may hold it
+    return any(group["id"] in subtrees[m] for m in members)
+
+
+def _roster_group_unconfigured_item(name: str) -> ChecklistItem:
+    return ChecklistItem(
+        "roster_group_unconfigured",
+        f"Add the `{name}` subject group to the patrol configuration",
+        [
+            "Django admin > Patrol configuration > member subject groups: add "
+            f"`{name}`.",
+            # only the group name is in backticks: callers show those as values
+            "Until the group is listed there, das accepts none of its subjects as "
+            "patrol members: the preflight reports them as not on the roster and "
+            "the import cannot put them on a segment.",
+        ],
+    )
+
+
 def _sync_roster(
     api: ERPatrolAPI,
     stats: PatrolDatamodelStats,
@@ -488,6 +519,14 @@ def _sync_roster(
             group = api.find_subject_group(roster_group)
             if group is None:
                 stats.errors.append(f"roster group {roster_group!r} not found")
+            else:
+                config = _patrol_config(api, stats, checklist)
+                if config and not _roster_group_configured(api, config, group):
+                    checklist.append(
+                        _roster_group_unconfigured_item(
+                            group.get("name") or roster_group
+                        )
+                    )
         else:
             members = _patrol_config(api, stats, checklist).get("members") or []
             if members:

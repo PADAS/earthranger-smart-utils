@@ -121,6 +121,13 @@ class FakeAPI:
             None,
         )
 
+    def subject_group_subtrees(self):
+        self._check("subject_group_subtrees")
+        out = {gid: {gid} for gid in self.groups}
+        for parent, children in getattr(self, "nested", {}).items():
+            out[parent] = {parent, *children}
+        return out
+
     def group_subject_ids(self, group_id):
         return set(self.group_members.get(group_id, set()))
 
@@ -423,8 +430,17 @@ def test_teams_and_named_roster_group(no_choice_writes, tmp_path):
         r.subject_ids.values()
     )
     codes = [c.code for c in r.checklist]
-    assert codes == ["team", "patrol_type_icons"] and r.checklist[0].title.endswith(
-        "Team One"
+    assert codes == [
+        "team",
+        "roster_group_unconfigured",
+        "patrol_type_icons",
+    ] and r.checklist[0].title.endswith("Team One")
+    unconfigured = r.checklist[1]
+    assert (
+        unconfigured.title
+        == ("Add the `Field staff` subject group to the patrol configuration")
+        and "member subject groups: add `Field staff`" in unconfigured.steps[0]
+        and "`" not in unconfigured.steps[1]
     )
     md = render_checklist(r, b)
     assert (
@@ -432,6 +448,37 @@ def test_teams_and_named_roster_group(no_choice_writes, tmp_path):
         and ref["employees"][0]["given_name"] in md
         and "1 patrol" in md
     )
+
+
+def _roster_codes(config, *, flag=True, nested=None, forbid=(), groups=None):
+    api = FakeAPI(
+        flag=flag,
+        schema=EMPTY_SCHEMA,
+        config=config,
+        groups=groups or {"g9": "Field staff", "g1": "Everyone"},
+        forbid=forbid,
+    )
+    api.nested = nested or {}
+    r = run_patrol_datamodel(
+        api, MagicMock(), load_bundle(FIXTURE), roster_group="Field staff"
+    )
+    assert r.stats.subjects_grouped == 6  # the subjects join the group either way
+    return [c.code for c in r.checklist]
+
+
+def test_named_roster_group_the_patrol_configuration_covers(no_choice_writes):
+    code = "roster_group_unconfigured"
+    listed = {"teams": [], "members": [{"id": "g9", "name": "Field staff"}]}
+    other = {"teams": [], "members": [{"id": "g1", "name": "Everyone"}]}
+    assert code not in _roster_codes(listed)
+    assert code in _roster_codes(other)
+    # a listed group covers the groups nested under it
+    assert code not in _roster_codes(other, nested={"g1": {"g9"}})
+    # nothing is claimed when the answer is unknown: the configuration lists a
+    # group this user cannot see, the groups cannot be read, or the feature is off
+    assert code not in _roster_codes(other, groups={"g9": "Field staff"})
+    assert code not in _roster_codes(other, forbid={"subject_group_subtrees"})
+    assert code not in _roster_codes(other, flag=False)
 
 
 def test_replace_segment_schema(no_choice_writes):
