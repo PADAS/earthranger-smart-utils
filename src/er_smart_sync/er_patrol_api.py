@@ -163,6 +163,30 @@ class ERPatrolAPI:
             None,
         )
 
+    def subject_group_subtrees(self) -> dict:
+        """Each subject group this user can see, by id, with the ids of the group
+        and every group nested under it. das treats a configured patrol member
+        group as covering that whole subtree."""
+        tree = self._read(
+            self.er.get_subjectgroups,
+            include_inactive=False,
+            include_hidden=True,
+            isvisible=True,
+            flat=False,
+        )
+        out: dict = {}
+
+        def walk(group: dict) -> set:
+            ids = {group["id"]}
+            for child in group.get("subgroups") or []:
+                ids |= walk(child)
+            out[group["id"]] = ids
+            return ids
+
+        for g in _results(tree):
+            walk(g)
+        return out
+
     def list_event_types(self, version: str = "v2") -> list:
         types = self._read(
             self.er.get_event_types,

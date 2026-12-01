@@ -135,6 +135,23 @@ def test_subjects_and_groups():
     ]
     assert api.find_subject_group("rangers")["id"] == "g1"
     assert api.find_subject_group("Nope") is None
+    c.get_subjectgroups.return_value = [
+        {
+            "id": "g1",
+            "name": "Rangers",
+            "subgroups": [
+                {"id": "g3", "name": "North", "subgroups": [{"id": "g4"}]},
+            ],
+        },
+        {"id": "g2", "name": "Vehicles", "subgroups": []},
+    ]
+    assert api.subject_group_subtrees() == {
+        "g1": {"g1", "g3", "g4"},
+        "g3": {"g3", "g4"},
+        "g4": {"g4"},
+        "g2": {"g2"},
+    }
+    assert c.get_subjectgroups.call_args.kwargs["flat"] is False
     api.add_subjects_to_group("g1", ["a", "b"])
     c._post.assert_called_with(
         path="subjectgroup/g1/subjects/", payload=[{"id": "a"}, {"id": "b"}]
