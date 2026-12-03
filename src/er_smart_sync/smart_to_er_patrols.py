@@ -223,6 +223,12 @@ def build_waypoint(
     if not observations:
         return None
     base: dict = {"time": w.get("time") or fallback_time}
+    if base["time"]:
+        # The events API shows sort_at as updated_at and orders the feed by
+        # it. das keeps a value sent on create, so a migrated event sorts by
+        # its SMART time and not by the day of the load. das sets it to the
+        # current time again when a file, a note or a child event is added.
+        base["sort_at"] = base["time"]
     incident = segment_id is None
     if not incident:
         base["patrol_segments"] = [segment_id]
