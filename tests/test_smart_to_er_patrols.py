@@ -138,6 +138,7 @@ def test_single_observation_waypoint():
     (ev,) = plan.events
     assert ev["id"] == er_id(NS, "event", obs["uuid"])
     assert ev["patrol_segments"] == ["seg"] and ev["time"] == w["time"]
+    assert ev["sort_at"] == w["time"]
     assert ev["location"] == {
         "latitude": w["location"][1],
         "longitude": w["location"][0],
@@ -200,7 +201,31 @@ def test_waypoint_without_time_or_location():
     w = dict(w, time=None, location=None)
     plan = build_waypoint(b, w, "seg", NS, _ev_resolver(b), "2012-03-17T08:00:00+01:00")
     assert all(e["time"] == "2012-03-17T08:00:00+01:00" for e in plan.events)
+    assert all(e["sort_at"] == "2012-03-17T08:00:00+01:00" for e in plan.events)
     assert all("location" not in e for e in plan.events)
+
+
+def test_an_event_with_no_time_sends_no_sort_at():
+    b = load_bundle(FIXTURE)
+    w = next(
+        w
+        for w in _wps(b)
+        if w["observation_groups"] and w["observation_groups"][0]["observations"]
+    )
+    plan = build_waypoint(b, dict(w, time=None), "seg", NS, _ev_resolver(b), None)
+    assert all("sort_at" not in e for e in plan.events)
+
+
+def test_a_collection_parent_carries_the_waypoint_time_as_sort_at():
+    b = load_bundle(FIXTURE)
+    w = next(
+        w
+        for w in _wps(b)
+        if w.get("time")
+        and sum(len(g["observations"]) for g in w["observation_groups"]) > 1
+    )
+    plan = build_waypoint(b, w, "seg", NS, _ev_resolver(b), None)
+    assert plan.parent["sort_at"] == w["time"]
 
 
 def test_observation_without_event_type_is_reported_not_posted():
