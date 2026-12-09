@@ -17,6 +17,10 @@ which carry the full commit-level history.
 
 **The push reports how the site's event types differ from the model.** The statistics carry `event_type_differences`: one entry for each v2 event type the site has that the push would update, whether the mode updates it or leaves it. An entry names the event type and says what differs: its name, its active state, the fields only the site has (`site_only`), the fields only the model has (`smart_only`), the fields both have with different definitions (`changed`), and anything else (`other`). The CLI's summary prints the number of entries.
 
+### Fixed
+
+**`inspect-datamodel` and `list-cas` no longer ask for EarthRanger settings.** Neither command reaches EarthRanger, yet both refused to run without `--er-endpoint` and a token or a username and password, so an offline preview needed a placeholder token. Now `inspect-datamodel --from-file dm.xml --ca-identifier ID` runs as it is, and a `--config` file may leave out the `earthranger` block or its endpoint and credentials. Settings inspect does read from that block, such as `event_type_version` and `choices_base_url`, still apply when present. The commands that reach EarthRanger check for the endpoint and credentials as before.
+
 ## 0.12.0 — 2026-11-19
 
 ### Added

@@ -138,9 +138,17 @@ def _setup_logging(verbose: bool) -> None:
             logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-def _load_config_from_file(path: str) -> SyncConfig:
+def _load_config_from_file(path: str, *, require_er: bool = True) -> SyncConfig:
     with open(path) as f:
         data = yaml.safe_load(f)
+    if not require_er:
+        # A command that never reaches EarthRanger reads the file without an
+        # earthranger block, or with one that has no id or endpoint (GH #55).
+        data = dict(data or {})
+        er = dict(data.get("earthranger") or {})
+        er.setdefault("id", "cli")
+        er.setdefault("endpoint", "")
+        data["earthranger"] = er
     return SyncConfig(**data)
 
 
@@ -272,9 +280,16 @@ def _build_config(
     er_password="",
     er_id="cli",
     smart_ca_uuids=None,
+    require_er=True,
 ) -> SyncConfig:
+    """Resolve the configuration from --config or from the flags.
+
+    `require_er=False` is for the commands that never reach EarthRanger
+    (inspect-datamodel, list-cas): the endpoint and the credentials may be
+    absent, and the other earthranger settings keep their defaults.
+    """
     if config_file:
-        config = _load_config_from_file(config_file)
+        config = _load_config_from_file(config_file, require_er=require_er)
         # An explicit flag wins over the file; otherwise the file's value
         # stands. Callers must read the resolved value off `config` rather
         # than off the flag, or a config-only setting is silently dropped
@@ -284,13 +299,16 @@ def _build_config(
         if smart_version is not None:
             config.smart.version = smart_version
     else:
-        if not er_endpoint:
-            raise click.UsageError("Either --config or --er-endpoint is required.")
-        if not er_token and not (er_username and er_password):
-            raise click.UsageError(
-                "EarthRanger auth requires either --er-token or both "
-                "--er-username and --er-password."
-            )
+        if require_er:
+            if not er_endpoint:
+                raise click.UsageError(
+                    "Either --config or --er-endpoint is required."
+                )
+            if not er_token and not (er_username and er_password):
+                raise click.UsageError(
+                    "EarthRanger auth requires either --er-token or both "
+                    "--er-username and --er-password."
+                )
         config = SyncConfig(
             smart=SmartConnectConfig(
                 endpoint=smart_api or "",
@@ -302,14 +320,15 @@ def _build_config(
             ),
             earthranger=EarthRangerConfig(
                 id=er_id,
-                endpoint=er_endpoint,
+                endpoint=er_endpoint or "",
                 token=er_token or "",
                 login=er_username,
                 password=er_password,
             ),
         )
 
-    _validate_config(config)
+    if require_er:
+        _validate_config(config)
     return config
 
 
@@ -1642,6 +1661,7 @@ def list_cas_cmd(
         er_username=er_username,
         er_password=er_password,
         er_id=er_id,
+        require_er=False,
     )
 
     if not config.smart.endpoint:
@@ -1784,6 +1804,7 @@ def inspect_datamodel_cmd(
         er_password=er_password,
         er_id=er_id,
         smart_ca_uuids=[smart_ca_uuid] if smart_ca_uuid else None,
+        require_er=False,
     )
 
     # CLI flag overrides config; otherwise inherit from config.

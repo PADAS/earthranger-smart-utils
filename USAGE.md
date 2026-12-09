@@ -395,15 +395,13 @@ If your SMART client supports it, `list-cas` without `--smart-ca-uuid` will enum
 er-smart-sync inspect-datamodel \
   --from-file    datamodel.xml \
   --cm-from-file configurable_model.xml \
-  --ca-label     "[FOASF]" \
-  --er-endpoint  site.pamdas.org \
-  --er-token     YOUR-ER-TOKEN
+  --ca-identifier FOASF
 ```
 
-Loads the data model (and optional configurable-model overlay), runs the local SMART → ER conversion, and prints every event type that *would* be created or updated, including each field's JSON-Schema type, format, and enum values:
+Loads the data model (and optional configurable-model overlay), runs the local SMART → ER conversion, and prints every event type that *would* be created or updated, including each field's JSON-Schema type, format, and enum values. It never reaches EarthRanger, so it needs no EarthRanger endpoint or credentials:
 
 ```
-CA: [FOASF]
+CA: FOASF
 Event types: 32
   active:   28
   inactive: 4
