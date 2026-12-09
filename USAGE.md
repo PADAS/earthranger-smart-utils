@@ -132,12 +132,12 @@ This:
 ```bash
 er-smart-sync datamodel \
   --from-file datamodel.xml \
-  --ca-label "[FOASF]" \
+  --ca-identifier FOASF \
   --er-endpoint site.pamdas.org \
   --er-token    YOUR-ER-TOKEN
 ```
 
-`--ca-label` is the human-facing category label. The bracketed code (`[FOASF]`) is extracted and used as the event-category short identifier.
+`--ca-identifier` is required with `--from-file`. It is the short code (2–30 letters, digits, hyphens or underscores) used as the EarthRanger event-category identifier. An API-based run does not need it: there the code is taken from the bracketed part of the conservation area's label in SMART, such as `Foasf Reserve [FOASF]`.
 
 ### Importing a Configurable Model alongside a Data Model
 
@@ -147,7 +147,7 @@ A configurable model overlays the base data model with a curated subset of categ
 er-smart-sync datamodel \
   --from-file datamodel.xml \
   --cm-from-file configurable_model.xml \
-  --ca-label "[FOASF]" \
+  --ca-identifier FOASF \
   --er-endpoint site.pamdas.org \
   --er-token    YOUR-ER-TOKEN
 ```
@@ -161,14 +161,14 @@ er-smart-sync datamodel \
   --from-file datamodel.xml \
   --cm-from-file patrols_cm.xml \
   --cm-uuid 11111111-1111-1111-1111-111111111111 \
-  --ca-label "[FOASF]" \
+  --ca-identifier FOASF \
   --er-endpoint $ER --er-token $TOKEN
 
 er-smart-sync datamodel \
   --from-file datamodel.xml \
   --cm-from-file incidents_cm.xml \
   --cm-uuid 22222222-2222-2222-2222-222222222222 \
-  --ca-label "[FOASF]" \
+  --ca-identifier FOASF \
   --er-endpoint $ER --er-token $TOKEN
 ```
 
@@ -183,7 +183,7 @@ er-smart-sync datamodel \
   --from-file datamodel.xml \
   --cm-from-file configurable_model.xml \
   --include-base-datamodel \
-  --ca-label "[FOASF]" \
+  --ca-identifier FOASF \
   --er-endpoint $ER --er-token $TOKEN
 ```
 
@@ -395,15 +395,13 @@ If your SMART client supports it, `list-cas` without `--smart-ca-uuid` will enum
 er-smart-sync inspect-datamodel \
   --from-file    datamodel.xml \
   --cm-from-file configurable_model.xml \
-  --ca-label     "[FOASF]" \
-  --er-endpoint  site.pamdas.org \
-  --er-token     YOUR-ER-TOKEN
+  --ca-identifier FOASF
 ```
 
-Loads the data model (and optional configurable-model overlay), runs the local SMART → ER conversion, and prints every event type that *would* be created or updated, including each field's JSON-Schema type, format, and enum values:
+Loads the data model (and optional configurable-model overlay), runs the local SMART → ER conversion, and prints every event type that *would* be created or updated, including each field's JSON-Schema type, format, and enum values. It never reaches EarthRanger, so it needs no EarthRanger endpoint or credentials:
 
 ```
-CA: [FOASF]
+CA: FOASF
 Event types: 32
   active:   28
   inactive: 4

@@ -24,7 +24,7 @@ er-smart-sync inspect-datamodel [OPTIONS]
 | `--smart-ca-uuid UUID` | — | Triggers API-based inspect. |
 | `--event-type-version {v1,v2}` | from config or v2 | Which schema shape to print. |
 | `--smart-*` | from config | SMART credentials for API-based inspect. |
-| `--er-*` | from config | EarthRanger credentials (used for nothing in inspect, but accepted for symmetry). |
+| `--er-*` | from config | Not needed. Inspect never reaches EarthRanger, so the endpoint and credentials may be left out, on the command line and in the config file. The flags are accepted so a command line written for `datamodel` works unchanged. |
 
 ## Invocations
 

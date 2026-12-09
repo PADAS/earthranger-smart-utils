@@ -2822,3 +2822,121 @@ def test_network_timeout_keeps_a_callers_own_timeout(monkeypatch, restore_transp
     adapter.send(None, timeout=None)
     _set_network_timeout(None)  # disabled: requests is left as it is
     assert seen == [30, 7, 30, 30]
+
+
+# ── read-only commands that never reach EarthRanger (GH #55) ────
+
+
+def test_inspect_datamodel_from_file_needs_no_earthranger_settings(tmp_path):
+    """GH #55: a file-based inspect reads one XML file and prints. It must
+    not ask for an EarthRanger endpoint or credentials it never uses."""
+    dm_file = tmp_path / "dm.xml"
+    dm_file.write_text(_spanish_only_dm_xml())
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "inspect-datamodel",
+            "--from-file",
+            str(dm_file),
+            "--ca-identifier",
+            "cusuco",
+            "--smart-language",
+            "es",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Event types" in result.output
+    assert "CA: cusuco" in result.output
+
+
+def test_inspect_datamodel_config_needs_no_earthranger_block(tmp_path):
+    """GH #55: the same holds with --config. A config that carries only the
+    SMART settings is enough, and its language still reaches the parser."""
+    dm_file = tmp_path / "dm.xml"
+    dm_file.write_text(_spanish_only_dm_xml())
+    config_file = tmp_path / "sync.yaml"
+    config_file.write_text(
+        "smart:\n"
+        "  endpoint: ''\n"
+        "  login: ''\n"
+        "  password: ''\n"
+        "  use_language_code: es\n"
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "inspect-datamodel",
+            "--config",
+            str(config_file),
+            "--from-file",
+            str(dm_file),
+            "--ca-identifier",
+            "cusuco",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "n/a" not in result.output
+
+
+def test_inspect_datamodel_config_keeps_earthranger_settings_without_credentials(
+    tmp_path,
+):
+    """A config with an earthranger block and no token still supplies the
+    settings inspect does read, such as the event type version."""
+    dm_file = tmp_path / "dm.xml"
+    dm_file.write_text(_spanish_only_dm_xml())
+    config_file = tmp_path / "sync.yaml"
+    config_file.write_text(
+        "smart:\n"
+        "  endpoint: ''\n"
+        "  login: ''\n"
+        "  password: ''\n"
+        "  use_language_code: es\n"
+        "earthranger:\n"
+        "  event_type_version: v1\n"
+    )
+
+    runner = CliRunner()
+    with patch("er_smart_sync.smart_to_er.build_event_types") as build_v1:
+        build_v1.return_value = []
+        result = runner.invoke(
+            main,
+            [
+                "inspect-datamodel",
+                "--config",
+                str(config_file),
+                "--from-file",
+                str(dm_file),
+                "--ca-identifier",
+                "cusuco",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert build_v1.called
+
+
+def test_list_cas_needs_no_earthranger_settings(monkeypatch):
+    """list-cas talks to SMART only."""
+    captured: dict = {}
+    _capture_smart_client_kwargs(monkeypatch, captured)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["list-cas", "--smart-api", "https://smart.example.org/server"]
+    )
+    assert result.exit_code == 0, result.output
+    assert captured["api"] == "https://smart.example.org/server"
+
+
+def test_validate_config_still_requires_earthranger_settings():
+    """The commands that do reach EarthRanger keep the check."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["validate-config", "--smart-api", "https://smart.example.org/server"]
+    )
+    assert result.exit_code != 0
+    assert "--er-endpoint" in result.output
