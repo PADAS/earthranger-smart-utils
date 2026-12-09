@@ -13,6 +13,8 @@ which carry the full commit-level history.
 
 ### Added
 
+**A migrated event sorts by its SMART time.** Each event the patrol and incident import creates now carries `sort_at`, set to the same waypoint or incident time as `time`. EarthRanger shows `sort_at` as the event's `updated_at` and orders the feed by it, so a migrated event no longer sorts by the day of the load. das sets the value to the current time again when a file, a note or a child event is added, so an event with attachments and the parent of a multi-observation waypoint still show the load time. Events a previous run created are not changed.
+
 **`patrol-datamodel` says when the roster group it was given is not in the patrol configuration.** The run adds the ranger subjects to the group named with `--roster-group`, and das accepts them as patrol members only when the patrol configuration lists that group, or a group it is nested under, among its member subject groups. When it does not, the checklist now carries a `roster_group_unconfigured` item that names the group and the admin page. Before, the first sign was `patrol-preflight` reporting every member as not on the roster.
 
 **The push reports how the site's event types differ from the model.** The statistics carry `event_type_differences`: one entry for each v2 event type the site has that the push would update, whether the mode updates it or leaves it. An entry names the event type and says what differs: its name, its active state, the fields only the site has (`site_only`), the fields only the model has (`smart_only`), the fields both have with different definitions (`changed`), and anything else (`other`). The CLI's summary prints the number of entries.
