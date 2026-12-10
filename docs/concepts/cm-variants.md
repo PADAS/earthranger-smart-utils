@@ -77,6 +77,43 @@ version for a tenant.
 | `split` (default) | Each variant is conceptually a distinct report type and conservancy staff should see separate entries in ER |
 | `consolidate` | Variants are facets of one underlying observation — e.g. a single "Carcass" entry where the user picks the predator type after the fact |
 
+## Importing history into split variants
+
+A SMART observation records its category. It does not record which form of
+the configurable model it was made on. So for a category with several
+variants, `import-patrols` has several event types to choose from and no
+plain one.
+
+`patrol-preflight` reads the variants' schemas from the site and looks for
+the **widest** variant:
+
+1. The variants are **comparable** when every field that two of them share
+   holds the same thing in both: the same type and the same choice list. A
+   field's title, its description, the order of the fields and the layout are
+   not compared.
+2. A variant is the **widest** when it has every field that any variant has,
+   and shows (does not mark `deprecated`) every field that any variant shows.
+3. When the variants are comparable and one is the widest, all of the
+   category's observations are imported as events of that type. No value is
+   hidden. Preflight reports it as a warning.
+4. When several are equally wide, the one whose form is named as the
+   category is taken (`…_injuredanimal_injured_animal_…` for the category
+   `injuredanimal`), else the first by value.
+
+Each such event lists the types it was chosen from in its details, under
+`smart_.event_type_chosen_from`, so the events can be found later.
+
+When no variant is the widest, the finding is blocking as before: a field is
+on one form and not on another, a shared field holds other choices, or each
+form hides a field that another shows. A category with a single variant has
+nothing to compare, and that variant is taken.
+
+For example, a model has the category "Injured animal" on two forms, "Injured
+animal" and "Sick animal". Both have the same nine fields with the same
+choices. The "Sick animal" form hides the two fields about the injury. The
+"Injured animal" form is the widest, and every observation of the category is
+imported as an "Injured animal" event.
+
 ## Related
 
 - [Concept: Choices](choices.md) — discriminator ChoiceSet upsert behaviour

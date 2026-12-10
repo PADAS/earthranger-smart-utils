@@ -27,6 +27,10 @@ class Resolver:
     # the event type values that are polygons on the site (geometry_type
     # "Polygon"): their events take a geometry, and das refuses a location
     polygon_types: set = field(default_factory=set)
+    # category hkey -> the event types that are its variants on the site (one
+    # per form of a configurable model), for the categories whose event type
+    # was chosen among them (preflight.widest_variant)
+    event_type_variants: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -338,7 +342,9 @@ SUBJECT_CONTENT_TYPE = "observations.subject"
 
 def reported_by(subject_id: str | None) -> dict | None:
     """The value ER's events API takes for `reported_by` when it is a subject."""
-    return {"id": subject_id, "content_type": SUBJECT_CONTENT_TYPE} if subject_id else None
+    return (
+        {"id": subject_id, "content_type": SUBJECT_CONTENT_TYPE} if subject_id else None
+    )
 
 
 def leg_fallback_subject(leg: dict, resolver: Resolver) -> str | None:
@@ -411,6 +417,11 @@ def build_waypoint(
             "observation_uuid": o["uuid"],
             "group_uuid": g["uuid"],
         }
+        variants = resolver.event_type_variants.get(o["category_hkey"])
+        if variants:
+            # SMART does not record which form an observation was made on: the
+            # type is the widest of these, and this lets the events be found
+            details["smart_"]["event_type_chosen_from"] = list(variants)
         ev = {
             **base,
             "id": er_id(ns, "event", o["uuid"]),
@@ -437,7 +448,9 @@ def build_waypoint(
         elif has_polygon(o):
             # das refuses a geometry on an event of a point type
             polygons_dropped.append(o["uuid"])
-        rb = reported_by(resolver.subjects.get(o.get("employee_uuid")) or fallback_subject)
+        rb = reported_by(
+            resolver.subjects.get(o.get("employee_uuid")) or fallback_subject
+        )
         if rb:
             ev["reported_by"] = rb
         if parent:
@@ -446,7 +459,9 @@ def build_waypoint(
             own_files[ev["id"]] = list(o["attachments"])
         events.append(ev)
     if parent and events and events[0].get("reported_by"):
-        parent["reported_by"] = events[0]["reported_by"]   # the group reports as its first observation
+        parent["reported_by"] = events[0][
+            "reported_by"
+        ]  # the group reports as its first observation
     return WaypointPlan(
         w["uuid"],
         parent,
