@@ -444,3 +444,303 @@ def test_patrol_legs_carry_the_ends_of_their_track():
     seg = build_patrol(b, patrol, NS, _resolver(b), TZ, by_day, "t").patrol["patrol_segments"][0]
     assert seg["start_location"] == {"latitude": -0.1806, "longitude": 11.2626}
     assert seg["end_location"] == {"latitude": -0.2283, "longitude": 11.2774}
+
+
+# ── POLYGON attributes ────────────────────────────────────────────
+
+SQUARE = [[11.0, -0.2], [11.001, -0.2], [11.001, -0.199], [11.0, -0.199], [11.0, -0.2]]
+SQUARE_2 = [[11.01, -0.2], [11.011, -0.2], [11.011, -0.199], [11.01, -0.199], [11.01, -0.2]]
+HOLE = [[11.0002, -0.1998], [11.0004, -0.1998], [11.0004, -0.1996], [11.0002, -0.1998]]
+
+
+def _single(b):
+    """A located waypoint with one observation."""
+    return next(
+        w
+        for w in _wps(b)
+        if w.get("location")
+        and sum(len(g["observations"]) for g in w["observation_groups"]) == 1
+    )
+
+
+def _with_polygon(w, value, **extra):
+    """The waypoint, its observations given a POLYGON attribute."""
+    attr = {"key": "boundary", "type": "POLYGON", "value": value, **extra}
+    return {
+        **w,
+        "observation_groups": [
+            {
+                **g,
+                "observations": [
+                    {**o, "attributes": [*o["attributes"], attr]}
+                    for o in g["observations"]
+                ],
+            }
+            for g in w["observation_groups"]
+        ],
+    }
+
+
+def _polygon_resolver(b, w):
+    """The resolver of a site where the waypoint's event types are polygons."""
+    r = _ev_resolver(b)
+    r.polygon_types = {
+        r.event_types[o["category_hkey"]]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    }
+    return r
+
+
+def _metres(a, b_):
+    """Distance between two [lon, lat] a few metres apart."""
+    import math
+
+    dx = (a[0] - b_[0]) * 111_320.0 * math.cos(math.radians((a[1] + b_[1]) / 2))
+    dy = (a[1] - b_[1]) * 111_320.0
+    return math.hypot(dx, dy)
+
+
+def test_a_polygon_value_is_never_an_event_detail():
+    geometry = {"type": "Polygon", "coordinates": [SQUARE]}
+    assert event_value({"type": "POLYGON", "value": geometry}) is None
+    assert event_value({"type": "POLYGON", "value": None}) is None
+
+
+def test_a_polygon_event_sends_its_polygon_as_the_geometry():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    wp = _with_polygon(
+        w, {"type": "Polygon", "coordinates": [SQUARE, HOLE]}, area=12345.6, perimeter=444.4
+    )
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert "location" not in ev  # das refuses it on a polygon event type
+    assert ev["geometry"] == {
+        "type": "Feature",
+        # das keeps the exterior ring only
+        "geometry": {"type": "Polygon", "coordinates": [SQUARE]},
+        "properties": {
+            "smart_synthetic": False,
+            "smart_area": 12345.6,
+            "smart_perimeter": 444.4,
+        },
+    }
+    assert "boundary" not in ev["event_details"]
+    smart = ev["event_details"]["smart_"]
+    assert smart["synthetic_geometry"] is False
+    assert "synthetic_geometry_reason" not in smart
+    assert smart["waypoint_location"] == {
+        "longitude": w["location"][0],
+        "latitude": w["location"][1],
+    }
+
+
+def test_a_polygon_without_smart_figures_carries_only_the_marker():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    wp = _with_polygon(w, {"type": "Polygon", "coordinates": [SQUARE]})
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev["geometry"]["properties"] == {"smart_synthetic": False}
+
+
+def test_a_multipolygon_is_a_feature_per_polygon():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    value = {"type": "MultiPolygon", "coordinates": [[SQUARE, HOLE], [SQUARE_2]]}
+    wp = _with_polygon(w, value, area=2.0)
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev["geometry"]["type"] == "FeatureCollection"
+    assert [f["geometry"] for f in ev["geometry"]["features"]] == [
+        {"type": "Polygon", "coordinates": [SQUARE]},
+        {"type": "Polygon", "coordinates": [SQUARE_2]},
+    ]
+    assert all(f["type"] == "Feature" for f in ev["geometry"]["features"])
+    # SMART's figures are of the whole shape: each part says how many there are
+    assert all(
+        f["properties"] == {"smart_synthetic": False, "smart_area": 2.0, "smart_parts": 2}
+        for f in ev["geometry"]["features"]
+    )
+    # a multipolygon of one polygon is a plain feature
+    wp1 = _with_polygon(w, {"type": "MultiPolygon", "coordinates": [[SQUARE]]})
+    (ev1,) = build_waypoint(b, wp1, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev1["geometry"]["type"] == "Feature"
+    assert ev1["geometry"]["properties"] == {"smart_synthetic": False}
+
+
+def test_a_point_only_observation_of_a_polygon_type_gets_a_small_triangle():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    lon, lat = w["location"]
+    for wp in (w, _with_polygon(w, None)):
+        (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+        assert "location" not in ev
+        feature = ev["geometry"]
+        assert feature["type"] == "Feature"
+        assert feature["properties"] == {"smart_synthetic": True}
+        assert feature["geometry"]["type"] == "Polygon"
+        (ring,) = feature["geometry"]["coordinates"]
+        assert len(ring) == 4 and ring[0] == ring[-1]
+        corners = ring[:3]
+        # 10 m from the waypoint to each corner, the waypoint at the centre
+        assert all(abs(_metres(c, [lon, lat]) - 10.0) < 0.1 for c in corners)
+        sides = [_metres(corners[i], corners[(i + 1) % 3]) for i in range(3)]
+        assert max(sides) - min(sides) < 0.1 and abs(sides[0] - 17.32) < 0.1
+        assert abs(sum(c[0] for c in corners) / 3 - lon) < 1e-6
+        assert abs(sum(c[1] for c in corners) / 3 - lat) < 1e-6
+        smart = ev["event_details"]["smart_"]
+        assert smart["synthetic_geometry"] is True
+        assert smart["synthetic_geometry_reason"] == "no_polygon"
+        assert smart["waypoint_location"] == {"longitude": lon, "latitude": lat}
+
+
+def test_the_triangle_keeps_its_size_far_from_the_equator():
+    from er_smart_sync.smart_to_er_patrols import synthetic_triangle
+
+    ring = synthetic_triangle(20.0, 65.0)
+    assert all(abs(_metres(c, [20.0, 65.0]) - 10.0) < 0.1 for c in ring[:3])
+
+
+def test_a_polygon_event_with_no_position_and_no_polygon_sends_neither():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    (ev,) = build_waypoint(
+        b, dict(w, location=None), "seg", NS, _polygon_resolver(b, w), None
+    ).events
+    assert "location" not in ev and "geometry" not in ev
+    smart = ev["event_details"]["smart_"]
+    assert smart["synthetic_geometry"] is False and "waypoint_location" not in smart
+
+
+def test_a_polygon_that_cannot_be_drawn_falls_back_to_the_triangle():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    for bad in (
+        {"type": "Polygon", "coordinates": []},
+        {"type": "Polygon", "coordinates": [SQUARE[:2]]},
+        {"type": "LineString", "coordinates": SQUARE},
+        "POLYGON ((0 0, 1 0, 1 1, 0 0))",
+    ):
+        (ev,) = build_waypoint(
+            b, _with_polygon(w, bad), "seg", NS, _polygon_resolver(b, w), None
+        ).events
+        assert ev["geometry"]["properties"] == {"smart_synthetic": True}
+        assert "boundary" not in ev["event_details"]
+        smart = ev["event_details"]["smart_"]
+        assert smart["synthetic_geometry_reason"] == "not_a_polygon"
+
+
+def test_a_point_event_type_keeps_the_location_and_counts_the_polygon_left_out():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    obs = w["observation_groups"][0]["observations"][0]
+    wp = _with_polygon(w, {"type": "Polygon", "coordinates": [SQUARE]})
+    plan = build_waypoint(b, wp, "seg", NS, _ev_resolver(b), None)
+    (ev,) = plan.events
+    assert ev["location"] == {"latitude": w["location"][1], "longitude": w["location"][0]}
+    assert "geometry" not in ev and "boundary" not in ev["event_details"]
+    assert "synthetic_geometry" not in ev["event_details"]["smart_"]
+    assert "waypoint_location" not in ev["event_details"]["smart_"]
+    assert plan.polygons_dropped == [obs["uuid"]]
+    # no polygon recorded: nothing was left out
+    assert build_waypoint(b, w, "seg", NS, _ev_resolver(b), None).polygons_dropped == []
+    assert build_waypoint(
+        b, _with_polygon(w, None), "seg", NS, _ev_resolver(b), None
+    ).polygons_dropped == []
+
+
+def test_the_collection_of_polygon_events_keeps_the_waypoint_location():
+    b = load_bundle(FIXTURE)
+    w = next(
+        w
+        for w in _wps(b)
+        if w.get("location")
+        and sum(len(g["observations"]) for g in w["observation_groups"]) > 1
+    )
+    plan = build_waypoint(b, w, "seg", NS, _polygon_resolver(b, w), None)
+    assert plan.parent["location"] == {
+        "latitude": w["location"][1],
+        "longitude": w["location"][0],
+    }
+    assert "geometry" not in plan.parent
+    assert "waypoint_location" not in plan.parent["event_details"]["smart_"]
+    assert all("location" not in e and "geometry" in e for e in plan.events)
+
+
+def _multi(ring):
+    """A value as SMART exports it: a multipolygon of one polygon, one ring."""
+    return {"type": "MultiPolygon", "coordinates": [[ring]]}
+
+
+def test_a_smart_multipolygon_of_one_ring_is_one_feature_with_its_figures():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    wp = _with_polygon(w, _multi(SQUARE), area=0.0123, perimeter=0.444)
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev["geometry"] == {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [SQUARE]},
+        "properties": {
+            "smart_synthetic": False,
+            "smart_area": 0.0123,
+            "smart_perimeter": 0.444,
+        },
+    }
+
+
+def test_a_ring_with_too_few_distinct_points_is_not_a_polygon():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    a, c, d = [11.0, -0.2], [11.001, -0.2], [11.001, -0.199]
+    for ring in (
+        [a, c, a],  # three points, two distinct
+        [a, c, c, a],  # four points, two distinct
+        [a, a, a, a],
+        [a, c],
+        [a],
+    ):
+        wp = _with_polygon(w, _multi(ring), area=1.0, perimeter=2.0)
+        plan = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None)
+        (ev,) = plan.events
+        assert ev["geometry"]["properties"] == {"smart_synthetic": True}, ring
+        assert len(ev["geometry"]["geometry"]["coordinates"][0]) == 4
+        smart = ev["event_details"]["smart_"]
+        assert smart["synthetic_geometry"] is True
+        assert smart["synthetic_geometry_reason"] == "not_a_polygon"
+        # on a point type there is no polygon to leave out
+        point = build_waypoint(b, wp, "seg", NS, _ev_resolver(b), None)
+        assert point.polygons_dropped == [] and "location" in point.events[0]
+    # four points, three distinct: a closed triangle, a polygon
+    wp = _with_polygon(w, _multi([a, c, d, a]))
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev["geometry"]["properties"] == {"smart_synthetic": False}
+    assert ev["geometry"]["geometry"]["coordinates"] == [[a, c, d, a]]
+
+
+def test_a_ring_that_is_not_closed_is_closed():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    for value in (_multi(SQUARE[:-1]), {"type": "Polygon", "coordinates": [SQUARE[:-1]]}):
+        wp = _with_polygon(w, value)
+        (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+        assert ev["geometry"]["properties"] == {"smart_synthetic": False}
+        assert ev["geometry"]["geometry"]["coordinates"] == [SQUARE]
+    # three distinct points left open are a triangle once closed
+    a, c, d = [11.0, -0.2], [11.001, -0.2], [11.001, -0.199]
+    wp = _with_polygon(w, _multi([a, c, d]))
+    (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
+    assert ev["geometry"]["geometry"]["coordinates"] == [[a, c, d, a]]
+    # the bundle's own value is not changed
+    assert wp["observation_groups"][0]["observations"][0]["attributes"][-1]["value"] == _multi([a, c, d])
+
+
+def test_a_multipolygon_keeps_its_polygons_that_can_be_drawn():
+    b = load_bundle(FIXTURE)
+    w = _single(b)
+    line = [[11.0, -0.2], [11.001, -0.2], [11.0, -0.2]]
+    value = {"type": "MultiPolygon", "coordinates": [[line], [SQUARE, HOLE]]}
+    (ev,) = build_waypoint(
+        b, _with_polygon(w, value), "seg", NS, _polygon_resolver(b, w), None
+    ).events
+    assert ev["geometry"]["type"] == "Feature"
+    assert ev["geometry"]["geometry"]["coordinates"] == [SQUARE]
+    assert ev["geometry"]["properties"] == {"smart_synthetic": False}

@@ -21,6 +21,12 @@ from .smart_to_er_patrol_schema import (
     choice_value,
     custom_choice_field,
 )
+from .smart_to_er_patrols import (
+    NOT_A_POLYGON,
+    POLYGON_GEOMETRY,
+    has_polygon,
+    synthetic_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +83,9 @@ class PreflightReport:
     context: dict
     # observed category hkey -> the event type value import-patrols will use
     event_types_map: dict = field(default_factory=dict)
+    # of those event types, the ones that are polygons on the site: their
+    # events are written with a geometry and no location
+    polygon_event_types: set = field(default_factory=set)
 
     @property
     def blocking(self) -> list:
@@ -297,6 +306,7 @@ def run_preflight(
     ca = bundle.manifest.conservation_area
     return PreflightReport(
         event_types_map=dict(ctx.cache.get("event_types_map") or {}),
+        polygon_event_types=set(ctx.cache.get("polygon_event_types") or ()),
         findings=findings,
         context={
             "conservation_area": {
@@ -834,8 +844,87 @@ def check_event_types(ctx: PreflightContext) -> list:
         ctx.bundle, ets, ctx.event_type_prefix
     )
     ctx.cache["event_types_map"] = chosen
+    polygon_values = {
+        e["value"].lower()
+        for e in ets
+        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
+    }
+    polygon_types = {v for v in chosen.values() if v.lower() in polygon_values}
+    ctx.cache["polygon_event_types"] = polygon_types
     used = _observed_categories(ctx.bundle)
     out = []
+    # category -> its observations that recorded a polygon; and, for the
+    # categories whose type is a polygon type, those that did not, by reason
+    drawn: dict = {}
+    fallbacks: dict = {}
+    for w in ctx.bundle.waypoints():
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                h = o.get("category_hkey")
+                if not h:
+                    continue
+                if has_polygon(o):
+                    drawn[h] = drawn.get(h, 0) + 1
+                elif chosen.get(h) in polygon_types:
+                    by_reason = fallbacks.setdefault(h, {})
+                    reason = synthetic_reason(o)
+                    by_reason[reason] = by_reason.get(reason, 0) + 1
+    if fallbacks:
+        total = sum(n for r in fallbacks.values() for n in r.values())
+        bad = sum(r.get(NOT_A_POLYGON, 0) for r in fallbacks.values())
+
+        def line(h):
+            r = fallbacks[h]
+            parts = [f"{sum(r.values()) - r.get(NOT_A_POLYGON, 0)} with a point only"]
+            if r.get(NOT_A_POLYGON):
+                parts.append(
+                    f"{r[NOT_A_POLYGON]} whose SMART shape was not a polygon"
+                )
+            return f"{h}: {chosen[h]} ({', '.join(parts)})"
+
+        out.append(
+            Finding.of(
+                "event_types",
+                WARNING,
+                f"{total} observation(s) of a polygon event type have no polygon "
+                "to import"
+                + (
+                    f" ({bad} of them because the SMART shape was not a polygon: "
+                    "fewer than three distinct points)"
+                    if bad
+                    else ""
+                ),
+                "Nothing to do. An event of a polygon type cannot take a point, "
+                "so each of these gets a small triangle drawn around its "
+                "waypoint (10 m from the centre to each corner), marked "
+                "smart_synthetic in the geometry's properties. The event's "
+                "details keep the waypoint's position and the reason. An "
+                "observation with no position either is imported with no "
+                "geometry.",
+                [line(h) for h in sorted(fallbacks)],
+                affected=set().union(*[used.get(h, set()) for h in fallbacks]),
+            )
+        )
+    left_out = {
+        h: n for h, n in drawn.items() if h in chosen and chosen[h] not in polygon_types
+    }
+    if left_out:
+        out.append(
+            Finding.of(
+                "event_types",
+                WARNING,
+                f"{sum(left_out.values())} observation(s) recorded a polygon, but "
+                "their event type on the site is a point type",
+                "Their events import at the waypoint's position and the polygon "
+                "is left out: EarthRanger refuses a geometry on an event of a "
+                "point type. To keep the polygons, make the event type a "
+                "polygon type before importing: re-run datamodel so that it "
+                "updates the event types (it creates the type as a polygon "
+                "type on a site that does not have it yet).",
+                [f"{h}: {chosen[h]} ({n})" for h, n in sorted(left_out.items())],
+                affected=set().union(*[used.get(h, set()) for h in left_out]),
+            )
+        )
     if unmatched:
         out.append(
             Finding.of(
@@ -1031,6 +1120,7 @@ def render_json(report: PreflightReport) -> str:
             "blocking": [f.to_dict() for f in report.blocking],
             "warnings": [f.to_dict() for f in report.warnings],
             "event_types_map": report.event_types_map,
+            "polygon_event_types": sorted(report.polygon_event_types),
         },
         indent=1,
         ensure_ascii=False,

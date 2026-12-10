@@ -42,6 +42,10 @@ site where it is off the command still writes the patrol types, choices and
 subjects and puts the feature on the checklist (seen on gundi-dev before it
 was enabled there).
 
+A category with a `POLYGON` attribute becomes a polygon event type, and its
+observations that have only a point get a small marked triangle. See
+[Polygon attributes](../concepts/polygon-attributes.md).
+
 Quirks of the SMART data that matter here (zone-less times, placeholder
 dates, retired staff) are written up in smart-able's `quirks.html`,
 published with every browser it builds.

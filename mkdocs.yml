@@ -98,5 +98,6 @@ nav:
     - Event-type version: concepts/event-type-version.md
     - Choices: concepts/choices.md
     - CM variant groups: concepts/cm-variants.md
+    - Polygon attributes: concepts/polygon-attributes.md
   - Troubleshooting: troubleshooting.md
   - Changelog: changelog.md

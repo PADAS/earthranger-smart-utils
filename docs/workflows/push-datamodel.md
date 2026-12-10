@@ -24,6 +24,9 @@ For each conservation area you sync, you get:
 - **One Choice record per option** of every LIST/MLIST/TREE attribute (v2 only),
   upserted before the event types so the schemas' `$ref` URLs resolve.
 
+A category with a `POLYGON` attribute becomes a polygon event type (v2 only);
+see [Polygon attributes](../concepts/polygon-attributes.md).
+
 ## File-based or API-based?
 
 Two modes:

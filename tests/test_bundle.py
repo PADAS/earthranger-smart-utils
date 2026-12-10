@@ -307,3 +307,44 @@ def test_a_tracks_file_that_goes_away_is_the_patrols_error(tmp_path):
     (d / "tracks.jsonl").write_bytes(b"x" * 10)
     with pytest.raises(BundleError, match="does not match its index"):
         b.tracks.for_patrol(u)
+
+
+def test_a_polygon_attribute_is_a_known_type_and_other_types_are_not(tmp_path):
+    shutil.copytree(FIXTURE, tmp_path / "b")
+    f = tmp_path / "b" / "patrols.json"
+    doc = json.loads(f.read_text())
+    obs = next(
+        o
+        for p in doc["patrols"]
+        for leg in p["legs"]
+        for w in leg["waypoints"]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    )
+    ring = [[11.0, -0.2], [11.001, -0.2], [11.001, -0.199], [11.0, -0.2]]
+    attr = {
+        "key": "boundary",
+        "type": "POLYGON",
+        "value": {"type": "Polygon", "coordinates": [ring]},
+        "area": 1.5,
+        "perimeter": 2.5,
+    }
+    obs["attributes"].append(attr)
+    f.write_text(json.dumps(doc))
+    b = load_bundle(tmp_path / "b")
+    loaded = next(
+        a
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+        for a in o["attributes"]
+        if a["type"] == "POLYGON"
+    )
+    assert loaded == attr
+    attr["value"] = None
+    f.write_text(json.dumps(doc))
+    load_bundle(tmp_path / "b")
+    attr["type"] = "SHAPE"
+    f.write_text(json.dumps(doc))
+    with pytest.raises(BundleError, match="patrols.json"):
+        load_bundle(tmp_path / "b")

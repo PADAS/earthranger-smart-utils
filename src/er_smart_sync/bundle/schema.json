@@ -55,7 +55,7 @@
 
     "attribute_value": {
       "type": "object",
-      "properties": {"key": {"type": "string"}, "type": {"enum": ["LIST", "MLIST", "TREE", "NUMERIC", "BOOLEAN", "DATE", "TEXT", ""]},
+      "properties": {"key": {"type": "string"}, "type": {"enum": ["LIST", "MLIST", "TREE", "NUMERIC", "BOOLEAN", "DATE", "TEXT", "POLYGON", ""]},
                      "value": {}, "label": {"type": ["string", "null"]}, "labels": {"type": "array", "items": {"type": ["string", "null"]}}},
       "required": ["key", "type", "value"]
     },

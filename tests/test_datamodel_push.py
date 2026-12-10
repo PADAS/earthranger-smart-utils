@@ -444,3 +444,48 @@ def test_the_cli_summary_counts_the_differences(tmp_path, capsys):
         "event_types_created": 2, "event_type_differences": [{"value": "x", "site_only": ["secret_field"]}]}))
     out = capsys.readouterr().out
     assert "event type differences: 1" in out and "secret_field" not in out
+
+
+POLYGON_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<DataModel xmlns="http://www.smartconservationsoftware.org/xml/1.0/datamodel">
+  <languages><language code="en"/></languages>
+  <attributes>
+    <attribute key="boundary" isrequired="false" type="POLYGON"><names language_code="en" value="Boundary"/></attribute>
+    <attribute key="note" isrequired="false" type="TEXT"><names language_code="en" value="Note"/></attribute>
+  </attributes>
+  <categories>
+    <category key="clearing" ismultiple="true" isactive="true"><names language_code="en" value="Clearing"/>
+      <attribute isactive="true" attributekey="boundary"/>
+      <attribute isactive="true" attributekey="note"/>
+    </category>
+  </categories>
+</DataModel>
+"""
+CLEARING = "smart-ca-import_clearing"
+
+
+def test_a_polygon_category_is_created_as_a_polygon_event_type(tmp_path):
+    from tests.fake_site import FakeSite
+
+    site = FakeSite()
+    stats = push(site, tmp_path, POLYGON_XML, "smart-a", additive=True)
+    assert stats["event_types_errored"] == 0
+    assert site.event_types()[CLEARING]["geometry_type"] == "Polygon"
+    assert list(_schema(site, CLEARING)["json"]["properties"]) == ["note"]
+    again = push(site, tmp_path, POLYGON_XML, "smart-a", additive=True)
+    assert (again["event_types_updated"], again["event_type_differences"]) == (0, [])
+
+
+def test_a_point_type_on_the_site_is_made_a_polygon_only_by_an_update(tmp_path):
+    from tests.fake_site import FakeSite
+
+    site = FakeSite()
+    push(site, tmp_path, POLYGON_XML, "smart-a", additive=True)
+    site._types[CLEARING]["geometry_type"] = "Point"
+    kept = push(site, tmp_path, POLYGON_XML, "smart-a", additive=True, mode="create-only")
+    (d,) = kept["event_type_differences"]
+    assert (d["value"], d["other"]) == (CLEARING, True)
+    assert site.event_types()[CLEARING]["geometry_type"] == "Point"
+    updated = push(site, tmp_path, POLYGON_XML, "smart-a", additive=True)
+    assert updated["event_types_updated"] == 1
+    assert site.event_types()[CLEARING]["geometry_type"] == "Polygon"
