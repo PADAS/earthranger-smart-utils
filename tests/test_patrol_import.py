@@ -1112,3 +1112,116 @@ def test_importing_does_not_hold_the_other_patrols_tracks(tmp_path):
     size = pad(d, 32)
     big = peak(d, tmp_path / "w2")
     assert big - small < 12 * 1048576, f"{(big - small) / 1048576:.1f} MiB more for a {size / 1048576:.0f} MiB tracks.jsonl"
+
+
+# ── POLYGON attributes ────────────────────────────────────────────
+
+
+def _polygon_bundle(tmp_path, hkey):
+    """The fixture, the first observation of `hkey` given a polygon."""
+    import shutil
+
+    shutil.copytree(FIXTURE, tmp_path / "b")
+    f = tmp_path / "b" / "patrols.json"
+    doc = json.loads(f.read_text())
+    square = [[11.0, -0.2], [11.001, -0.2], [11.001, -0.199], [11.0, -0.199], [11.0, -0.2]]
+    first = next(
+        o
+        for p in doc["patrols"]
+        for leg in p["legs"]
+        for w in leg["waypoints"]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+        if o.get("category_hkey") == hkey
+    )
+    first["attributes"].append(
+        {
+            "key": "boundary",
+            "type": "POLYGON",
+            "value": {"type": "Polygon", "coordinates": [square]},
+            "area": 12.5,
+        }
+    )
+    f.write_text(json.dumps(doc))
+    return load_bundle(tmp_path / "b"), first["uuid"], square
+
+
+def _types(b, polygon_hkey=None):
+    return [
+        {
+            "value": f"smart-ca-import_{h.strip('.').replace('.', '_')}",
+            "is_active": True,
+            "category": "c",
+            "geometry_type": "Polygon" if h == polygon_hkey else "Point",
+        }
+        for h in b.observed_category_hkeys()
+    ]
+
+
+def test_events_of_a_polygon_event_type_are_written_with_a_geometry(tmp_path):
+    hkey = sorted(load_bundle(FIXTURE).observed_category_hkeys())[0]
+    b, obs_uuid, square = _polygon_bundle(tmp_path, hkey)
+    value = f"smart-ca-import_{hkey.strip('.').replace('.', '_')}"
+    api = FakeAPI(b, event_types=_types(b, polygon_hkey=hkey))
+    r = _run(api, b, tmp_path)
+    assert r.exit_code == 0 and not r.failed
+    of_type = [e for e in api.events.values() if e["event_type"] == value]
+    others = [e for e in api.events.values() if e["event_type"] != value]
+    assert of_type and all("location" not in e for e in of_type)
+    assert all("geometry" not in e for e in others)
+    real = [e for e in of_type if not e["event_details"]["smart_"]["synthetic_geometry"]]
+    (ev,) = [e for e in real if "geometry" in e]
+    assert ev["event_details"]["smart_"]["observation_uuid"] == obs_uuid
+    assert ev["geometry"]["geometry"]["coordinates"] == [square]
+    assert ev["geometry"]["properties"] == {"smart_synthetic": False, "smart_area": 12.5}
+    drawn = [e for e in of_type if e["event_details"]["smart_"]["synthetic_geometry"]]
+    assert len(drawn) == len(of_type) - 1
+    assert all(e["geometry"]["properties"] == {"smart_synthetic": True} for e in drawn)
+    assert r.counts["events_polygon"] == 1
+    assert r.counts["events_polygon_synthetic"] == len(drawn)
+    assert "events_polygon_left_out" not in r.counts
+
+
+def test_a_polygon_for_a_point_event_type_is_counted_as_left_out(tmp_path):
+    hkey = sorted(load_bundle(FIXTURE).observed_category_hkeys())[0]
+    b, _obs, _square = _polygon_bundle(tmp_path, hkey)
+    api = FakeAPI(b, event_types=_types(b))
+    r = _run(api, b, tmp_path)
+    assert r.exit_code == 0 and not r.failed
+    assert all("geometry" not in e for e in api.events.values())
+    assert r.counts["events_polygon_left_out"] == 1
+    assert "events_polygon" not in r.counts
+
+
+def test_a_smart_shape_that_is_not_a_polygon_is_counted_with_the_triangles(tmp_path):
+    hkey = sorted(load_bundle(FIXTURE).observed_category_hkeys())[0]
+    b, obs_uuid, square = _polygon_bundle(tmp_path, hkey)
+    f = tmp_path / "b" / "patrols.json"
+    doc = json.loads(f.read_text())
+    for p in doc["patrols"]:
+        for leg in p["legs"]:
+            for w in leg["waypoints"]:
+                for g in w["observation_groups"]:
+                    for o in g["observations"]:
+                        if o["uuid"] == obs_uuid:
+                            o["attributes"][-1]["value"] = {
+                                "type": "MultiPolygon",
+                                "coordinates": [[[square[0], square[1], square[0]]]],
+                            }
+    f.write_text(json.dumps(doc))
+    b = load_bundle(tmp_path / "b")
+    value = f"smart-ca-import_{hkey.strip('.').replace('.', '_')}"
+    api = FakeAPI(b, event_types=_types(b, polygon_hkey=hkey))
+    r = _run(api, b, tmp_path)
+    assert r.exit_code == 0 and not r.failed
+    of_type = [e for e in api.events.values() if e["event_type"] == value]
+    assert all(e["geometry"]["properties"] == {"smart_synthetic": True} for e in of_type)
+    assert r.counts["events_polygon_synthetic"] == len(of_type)
+    assert r.counts["events_polygon_synthetic_not_a_polygon"] == 1
+    assert "events_polygon" not in r.counts
+    (ev,) = [
+        e
+        for e in of_type
+        if e["event_details"]["smart_"]["synthetic_geometry_reason"] == "not_a_polygon"
+    ]
+    assert ev["event_details"]["smart_"]["observation_uuid"] == obs_uuid

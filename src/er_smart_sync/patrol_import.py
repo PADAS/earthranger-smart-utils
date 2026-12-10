@@ -33,6 +33,7 @@ from .preflight import PreflightReport, run_preflight
 from .smart_to_er_patrol_schema import build_patrol_types, build_team_requirements
 from .er_patrol_api import ERPatrolAPI
 from .smart_to_er_patrols import (
+    NOT_A_POLYGON,
     Resolver,
     build_patrol,
     build_track_batches,
@@ -116,6 +117,7 @@ def _resolver(api, bundle: Bundle, report: PreflightReport) -> tuple:
         teams=teams,
         patrol_types={p.transport_uuid: p.value for p in build_patrol_types(bundle)},
         event_types=dict(report.event_types_map),
+        polygon_types=set(report.polygon_event_types),
         collection_type=None,
     ), subjects
 
@@ -205,6 +207,25 @@ def _backfill_reported_by(api, planned: list, known: dict, counts) -> None:
         api.patch_event(ev["id"], {"reported_by": ev["reported_by"]})
         counts["events_reported_by_backfilled"] += 1
         counts["events_reported_by"] += 1
+
+
+def _count_polygons(counts, wp) -> None:
+    """Count the waypoint's events by the geometry they carry: SMART's own
+    polygon, one drawn around a point-only observation, and the polygons
+    left out because the site's event type is a point type."""
+    for ev in wp.events:
+        if "geometry" not in ev:
+            continue
+        smart = ev["event_details"]["smart_"]
+        if not smart.get("synthetic_geometry"):
+            counts["events_polygon"] += 1
+            continue
+        counts["events_polygon_synthetic"] += 1
+        if smart.get("synthetic_geometry_reason") == NOT_A_POLYGON:
+            # of those: SMART had a shape, with too few points for a polygon
+            counts["events_polygon_synthetic_not_a_polygon"] += 1
+    if wp.polygons_dropped:
+        counts["events_polygon_left_out"] += len(wp.polygons_dropped)
 
 
 def _planned_events(bundle, patrol, plan, ns, resolver) -> list:
@@ -317,6 +338,7 @@ def _import_events(
             if wp is None:
                 continue
             counts["observations_unmapped"] += len(wp.unmapped)
+            _count_polygons(counts, wp)
             waypoints.append((w, wp))
             if wp.parent and wp.parent["id"] not in known:
                 parents.append(wp.parent)
@@ -419,6 +441,7 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
             plans.append((w, None))
             continue
         counts["observations_unmapped"] += len(wp.unmapped)
+        _count_polygons(counts, wp)
         plans.append((w, wp))
     parents = [wp.parent for _, wp in plans if wp and wp.parent]
     children = [ev for _, wp in plans if wp for ev in wp.events]

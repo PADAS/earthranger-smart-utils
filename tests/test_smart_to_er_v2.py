@@ -1316,3 +1316,152 @@ def test_cm_push_adds_observed_categories_the_cm_lacks():
         dm=dm, cm=cm, ca_uuid=CA_UUID, observed_categories=observed
     )
     assert field in {cs.field for cs in sets}
+
+
+# ── POLYGON attributes: the event type's geometry ─────────────────
+
+
+def _polygon_dm(*, polygon_active: bool = True, with_text: bool = True):
+    attrs = [_cat_attr("boundary", is_active=polygon_active)]
+    if with_text:
+        attrs.append(_cat_attr("note"))
+    return {
+        "categories": [_category("clearing", display="Clearing", attributes=attrs)],
+        "attributes": [_attr("boundary", "POLYGON"), _attr("note", "TEXT")],
+    }
+
+
+def test_geometry_type_is_left_out_of_the_payload_unless_set():
+    et = ERV2EventType(value="v", display="V")
+    assert "geometry_type" not in et.dict(by_alias=True, exclude_none=True)
+    et.geometry_type = "Polygon"
+    assert et.dict(by_alias=True, exclude_none=True)["geometry_type"] == "Polygon"
+
+
+def test_a_category_with_a_polygon_attribute_is_a_polygon_event_type(caplog):
+    with caplog.at_level("WARNING"):
+        (et,) = build_event_types_v2(
+            dm=_polygon_dm(), cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID
+        )
+    assert et.geometry_type == "Polygon"
+    # the polygon is the event's geometry, not one of its fields
+    assert list(et.event_schema["json"]["properties"]) == ["note"]
+    assert list(et.event_schema["ui"]["fields"]) == ["note"]
+    left = et.event_schema["ui"]["sections"]["section-1"]["leftColumn"]
+    assert [f["name"] for f in left] == ["note"]
+    assert not any("Unknown SMART type" in r.getMessage() for r in caplog.records)
+
+
+def test_a_category_without_a_polygon_attribute_names_no_geometry_type():
+    dm = {
+        "categories": [_category("clearing", attributes=[_cat_attr("note")])],
+        "attributes": [_attr("note", "TEXT")],
+    }
+    (et,) = build_event_types_v2(dm=dm, cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID)
+    assert et.geometry_type is None
+
+
+def test_a_deprecated_polygon_attribute_does_not_make_the_type_a_polygon():
+    (et,) = build_event_types_v2(
+        dm=_polygon_dm(polygon_active=False),
+        cm=None,
+        ca_uuid=CA_UUID,
+        ca_identifier=CA_ID,
+    )
+    assert et.geometry_type is None
+    assert list(et.event_schema["json"]["properties"]) == ["note"]
+
+
+def test_a_category_whose_only_attribute_is_a_polygon_is_still_built():
+    (et,) = build_event_types_v2(
+        dm=_polygon_dm(with_text=False), cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID
+    )
+    assert et.geometry_type == "Polygon" and et.is_active
+    assert et.event_schema["json"]["properties"] == {}
+
+
+def test_an_inherited_polygon_attribute_makes_the_leaf_a_polygon():
+    dm = {
+        "categories": [
+            _category("land", attributes=[_cat_attr("boundary")]),
+            _category("land.clearing", attributes=[_cat_attr("note")]),
+        ],
+        "attributes": [_attr("boundary", "POLYGON"), _attr("note", "TEXT")],
+    }
+    ets = build_event_types_v2(dm=dm, cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID)
+    leaf = next(e for e in ets if e.value.endswith("land_clearing"))
+    assert leaf.geometry_type == "Polygon"
+    assert list(leaf.event_schema["json"]["properties"]) == ["note"]
+
+
+def test_a_leaf_that_disables_its_inherited_polygon_stays_a_point():
+    dm = {
+        "categories": [
+            _category("land", attributes=[_cat_attr("boundary")]),
+            _category(
+                "land.clearing",
+                attributes=[_cat_attr("boundary", is_active=False), _cat_attr("note")],
+            ),
+        ],
+        "attributes": [_attr("boundary", "POLYGON"), _attr("note", "TEXT")],
+    }
+    ets = build_event_types_v2(dm=dm, cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID)
+    leaf = next(e for e in ets if e.value.endswith("land_clearing"))
+    assert leaf.geometry_type is None
+
+
+def _polygon_variants(first: list, second: list) -> dict:
+    return {
+        "cm_uuid": "cm1",
+        "categories": [
+            {
+                "path": "clearing.a",
+                "hkeyPath": "land.clearing",
+                "display": "Clearing A",
+                "id": "n1",
+                "attributes": [{"key": k} for k in first],
+            },
+            {
+                "path": "clearing.b",
+                "hkeyPath": "land.clearing",
+                "display": "Clearing B",
+                "id": "n2",
+                "attributes": [{"key": k} for k in second],
+            },
+        ],
+        "attributes": [],
+    }
+
+
+_POLYGON_VARIANT_DM = {
+    "attributes": [
+        {"key": "boundary", "type": "POLYGON", "display": "Boundary"},
+        {"key": "note", "type": "TEXT", "display": "Note"},
+    ]
+}
+
+
+def test_consolidated_variants_are_a_polygon_type_when_one_has_a_polygon():
+    (et,) = build_event_types_v2(
+        dm=_POLYGON_VARIANT_DM,
+        cm=_polygon_variants(["boundary", "note"], ["note"]),
+        ca_uuid="ca1",
+        ca_identifier="CA",
+        cm_variant_mode="consolidate",
+    )
+    assert et.geometry_type == "Polygon"
+    assert not [k for k in et.event_schema["json"]["properties"] if "boundary" in k]
+
+
+def test_consolidated_variants_with_only_a_polygon_are_still_built():
+    """The polygon takes no field, so the schema holds the discriminator
+    alone. The type still has to exist: its events carry the shape."""
+    (et,) = build_event_types_v2(
+        dm=_POLYGON_VARIANT_DM,
+        cm=_polygon_variants(["boundary"], ["boundary"]),
+        ca_uuid="ca1",
+        ca_identifier="CA",
+        cm_variant_mode="consolidate",
+    )
+    assert et.geometry_type == "Polygon"
+    assert len(et.event_schema["json"]["properties"]) == 1

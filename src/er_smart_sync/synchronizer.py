@@ -161,6 +161,14 @@ def _fields_and_rest(schema: dict) -> tuple:
     return props, rest
 
 
+def _geometry_type_differs(event_type, existing: dict) -> bool:
+    """Whether the planned type records a geometry the site's type does not.
+    Only a planned type that names one (a category with a POLYGON attribute)
+    is compared: the others leave the site's geometry type as it is."""
+    planned = getattr(event_type, "geometry_type", None)
+    return bool(planned) and planned != existing.get("geometry_type")
+
+
 def event_type_difference(event_type, existing: dict) -> dict:
     """How a version 2 event type on the site differs from the planned one.
 
@@ -168,14 +176,17 @@ def event_type_difference(event_type, existing: dict) -> dict:
     the site's event type alone leaves out. Field keys are the keys of the
     schema's ``json.properties``. ``other`` is true for a difference outside
     the name, the active state and the fields (read-only flag, category,
-    layout), and when either schema has no fields to compare.
+    geometry type, layout), and when either schema has no fields to compare.
     """
     site_only: list = []
     smart_only: list = []
     changed: list = []
-    other = bool(getattr(event_type, "readonly", False)) != bool(
-        existing.get("readonly", False)
-    ) or event_type.category != existing.get("category")
+    other = (
+        bool(getattr(event_type, "readonly", False))
+        != bool(existing.get("readonly", False))
+        or event_type.category != existing.get("category")
+        or _geometry_type_differs(event_type, existing)
+    )
     # as _event_type_needs_update: a planned inactive type's schema is not written
     if event_type.is_active and event_type.event_schema:
         new, new_rest = _fields_and_rest(_parsed_schema(event_type.event_schema))
@@ -1029,6 +1040,14 @@ class ERSmartSynchronizer:
             if new_readonly != existing_readonly:
                 return True
             if event_type.category != existing_er_event_type.get("category"):
+                return True
+            if _geometry_type_differs(event_type, existing_er_event_type):
+                logger.info(
+                    "needs-update %r: geometry_type new=%r existing=%r",
+                    event_type.value,
+                    event_type.geometry_type,
+                    existing_er_event_type.get("geometry_type"),
+                )
                 return True
 
         if event_type.is_active and event_type.event_schema:

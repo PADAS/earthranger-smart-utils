@@ -777,3 +777,124 @@ def test_observers_warns_only_when_nobody_can_be_said_to_have_reported(tmp_path)
     n = sum(len(g["observations"]) for w in b2.patrols[0]["legs"][0]["waypoints"] for g in w["observation_groups"])
     assert f.code == "observers" and f.level == WARNING and f.count == n and n > 0
     assert f.affected_patrols == [b2.patrols[0]["uuid"]]
+
+
+# ── POLYGON attributes ────────────────────────────────────────────
+
+_SQUARE = [[11.0, -0.2], [11.001, -0.2], [11.001, -0.199], [11.0, -0.199], [11.0, -0.2]]
+
+
+def _with_polygons(tmp_path, hkey, value):
+    """The fixture, each observation of `hkey` given a POLYGON attribute."""
+
+    def edit(name, doc):
+        if name != "patrols":
+            return
+        for p in doc["patrols"]:
+            for leg in p["legs"]:
+                for w in leg["waypoints"]:
+                    for g in w["observation_groups"]:
+                        for o in g["observations"]:
+                            if o.get("category_hkey") == hkey:
+                                o["attributes"].append(
+                                    {"key": "boundary", "type": "POLYGON", "value": value}
+                                )
+
+    return _edited(tmp_path, edit)
+
+
+def _site_types(observed, polygon=()):
+    return [
+        {
+            "value": f"smart-ca-import_{category_path(h)}",
+            "is_active": True,
+            **({"geometry_type": "Polygon"} if h in polygon else {"geometry_type": "Point"}),
+        }
+        for h in observed
+    ]
+
+
+def test_report_names_the_polygon_event_types_of_the_site():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    ets = _site_types(observed, polygon=observed[:1])
+    report = run_preflight(SiteFake(b, event_types=ets), b, checks=[check_event_types])
+    assert report.polygon_event_types == {f"smart-ca-import_{category_path(observed[0])}"}
+    doc = json.loads(render_json(report))
+    assert doc["polygon_event_types"] == sorted(report.polygon_event_types)
+
+
+def test_a_polygon_recorded_for_a_point_event_type_is_a_warning(tmp_path):
+    hkey = _observed(load_bundle(FIXTURE))[0]
+    b = _with_polygons(tmp_path, hkey, {"type": "Polygon", "coordinates": [_SQUARE]})
+    observed = _observed(b)
+    n = sum(
+        1
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+        if o.get("category_hkey") == hkey
+    )
+    (f,) = run_preflight(
+        SiteFake(b, event_types=_site_types(observed)), b, checks=[check_event_types]
+    ).findings
+    assert (f.code, f.level) == ("event_types", WARNING)
+    assert "polygon" in f.message and str(n) in f.message
+    assert f.examples == [f"{hkey}: smart-ca-import_{category_path(hkey)} ({n})"]
+    assert f.affected_patrols == _patrols_observing(b, hkey)
+    # the site's type is a polygon: every polygon is imported
+    polygon_site = SiteFake(b, event_types=_site_types(observed, polygon=[hkey]))
+    assert not run_preflight(polygon_site, b, checks=[check_event_types]).findings
+
+
+def test_a_polygon_attribute_with_no_shape_is_not_a_warning(tmp_path):
+    hkey = _observed(load_bundle(FIXTURE))[0]
+    b = _with_polygons(tmp_path, hkey, None)
+    ets = _site_types(_observed(b))
+    assert not run_preflight(
+        SiteFake(b, event_types=ets), b, checks=[check_event_types]
+    ).findings
+
+
+def _count(b, hkey):
+    return sum(
+        1
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+        if o.get("category_hkey") == hkey
+    )
+
+
+def test_point_only_observations_of_a_polygon_type_are_a_warning():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    hkey, n = observed[0], _count(b, observed[0])
+    site = SiteFake(b, event_types=_site_types(observed, polygon=[hkey]))
+    (f,) = run_preflight(site, b, checks=[check_event_types]).findings
+    assert (f.code, f.level) == ("event_types", WARNING)
+    assert f.message.startswith(f"{n} observation(s) of a polygon event type")
+    assert "not a polygon" not in f.message and "triangle" in f.fix
+    assert f.examples == [
+        f"{hkey}: smart-ca-import_{category_path(hkey)} ({n} with a point only)"
+    ]
+    assert f.affected_patrols == _patrols_observing(b, hkey)
+
+
+def test_a_smart_shape_that_is_not_a_polygon_is_named_in_the_same_warning(tmp_path):
+    hkey = _observed(load_bundle(FIXTURE))[0]
+    # three points, two of them distinct: a line there and back
+    line = {"type": "MultiPolygon", "coordinates": [[[[11.0, -0.2], [11.001, -0.2], [11.0, -0.2]]]]}
+    b = _with_polygons(tmp_path, hkey, line)
+    observed, n = _observed(b), _count(b, hkey)
+    site = SiteFake(b, event_types=_site_types(observed, polygon=[hkey]))
+    (f,) = run_preflight(site, b, checks=[check_event_types]).findings
+    assert f.level == WARNING and f"({n} of them because the SMART shape" in f.message
+    assert f.examples == [
+        f"{hkey}: smart-ca-import_{category_path(hkey)} "
+        f"(0 with a point only, {n} whose SMART shape was not a polygon)"
+    ]
+    # on a point type nothing is lost: there was no polygon to leave out
+    assert not run_preflight(
+        SiteFake(b, event_types=_site_types(observed)), b, checks=[check_event_types]
+    ).findings

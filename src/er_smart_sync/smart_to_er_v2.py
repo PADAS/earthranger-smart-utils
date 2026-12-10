@@ -57,6 +57,9 @@ class ERV2EventType(BaseModel):
     is_active: bool = True
     readonly: bool = False
     event_schema: dict | None = Field(None, alias="schema")
+    # "Polygon" for a category with a POLYGON attribute; None leaves the
+    # site's default (Point) and keeps the field out of the payload.
+    geometry_type: str | None = None
 
     class Config:
         allow_population_by_field_name = True
@@ -201,6 +204,31 @@ def _build_observed_outside_cm(
 
 DISCRIMINATOR_SECTION_ID = "section-1"
 
+POLYGON_TYPE = "POLYGON"
+POLYGON_GEOMETRY = "Polygon"
+
+
+def _is_polygon(smart_type) -> bool:
+    return (smart_type or "").strip().upper() == POLYGON_TYPE
+
+
+def _has_polygon_attribute(
+    attributes: list[Attribute], leaf_attributes: list[CategoryAttribute]
+) -> bool:
+    """Whether the category records a polygon: one of its attributes is of
+    SMART type POLYGON and is active there. As in _build_field_blocks, the
+    first placement of a key is the one that counts, so a leaf that disables
+    an inherited polygon attribute stays a point."""
+    polygon_keys = {a.key for a in attributes if _is_polygon(a.type)}
+    seen: set = set()
+    for cat_attr in leaf_attributes:
+        if cat_attr.key in seen:
+            continue
+        seen.add(cat_attr.key)
+        if cat_attr.key in polygon_keys and cat_attr.is_active:
+            return True
+    return False
+
 
 def _build_consolidated(
     *,
@@ -259,6 +287,7 @@ def _build_consolidated(
     properties[discriminator] = disc_prop
 
     variant_section_ids: list[str] = []
+    has_polygon = False
     for i, cat in enumerate(group, start=2):
         section_id = f"section-{i}"
         # Namespace prefix: replace hyphens so the result is \w+-safe.
@@ -266,6 +295,9 @@ def _build_consolidated(
         variant_section_ids.append(section_id)
         order.append(section_id)
         leaf_attributes = list(cat.attributes or [])
+        # one event type holds every variant, so one variant that records a
+        # polygon makes the whole type a polygon
+        has_polygon = has_polygon or _has_polygon_attribute(attributes, leaf_attributes)
         props, fields, field_order = _build_field_blocks(
             attributes=attributes,
             leaf_attributes=leaf_attributes,
@@ -318,11 +350,15 @@ def _build_consolidated(
         "conditions": [],
     }
 
-    if len(properties) <= 1:
-        # Only the discriminator was added — no variant produced any fields.
+    if len(properties) <= 1 and not has_polygon:
+        # Only the discriminator was added: no variant produced any fields.
+        # Variants with a polygon are still built, since the polygon is the
+        # event's geometry and takes no field.
         return None
 
     et = ERV2EventType(value=value, display=display, is_active=True)
+    if has_polygon:
+        et.geometry_type = POLYGON_GEOMETRY
     et.event_schema = {
         "json": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -391,6 +427,10 @@ def _build_one(
         )
         return None
 
+    has_polygon = _has_polygon_attribute(attributes, leaf_attributes)
+    if has_polygon:
+        et.geometry_type = POLYGON_GEOMETRY
+
     properties, ui_fields, field_order = _build_field_blocks(
         attributes=attributes,
         leaf_attributes=leaf_attributes,
@@ -399,7 +439,14 @@ def _build_one(
         choices_base_url=choices_base_url,
         scope_key=scope_key,
     )
-    if not properties and historical:
+    if not properties and has_polygon:
+        # The polygon is the event's geometry and takes no field, so a
+        # category that records nothing else has an empty schema.
+        logger.info(
+            "v2 event type with no fields besides its polygon",
+            extra=dict(value=value, display=cat.display),
+        )
+    elif not properties and historical:
         # Observations exist, so the import needs a target even with no
         # fields; das's metaschema accepts an empty schema.
         logger.info(
@@ -472,6 +519,9 @@ def _build_field_blocks(
         attribute = next((a for a in attributes if a.key == key), None)
         if attribute is None:
             logger.warning("Attribute %s not found in dm.attributes", key)
+            continue
+        if _is_polygon(attribute.type):
+            # the polygon is the event's geometry (see geometry_type), not a field
             continue
 
         json_prop, ui_field = _build_property_pair(

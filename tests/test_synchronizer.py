@@ -1495,6 +1495,50 @@ class TestEventTypeVersionWiring:
         }
         assert sync._event_type_needs_update(et, existing) is True
 
+    @pytest.mark.parametrize(
+        "planned, on_site, expected",
+        [
+            ("Polygon", {"geometry_type": "Point"}, True),
+            ("Polygon", {}, True),
+            ("Polygon", {"geometry_type": "Polygon"}, False),
+            # a type that records no polygon says nothing about the site's
+            (None, {"geometry_type": "Polygon"}, False),
+            (None, {"geometry_type": "Point"}, False),
+        ],
+    )
+    def test_event_type_needs_update_v2_geometry_type(
+        self, sync_config_v2, mock_er_client, planned, on_site, expected
+    ):
+        from er_smart_sync.smart_to_er_v2 import ERV2EventType
+        from er_smart_sync.synchronizer import event_type_difference
+
+        sync = ERSmartSynchronizer(
+            config=sync_config_v2,
+            er_client=mock_er_client,
+            smart_client=MagicMock(),
+        )
+        et = ERV2EventType(
+            value="v",
+            display="V",
+            category="c",
+            geometry_type=planned,
+            event_schema={"json": {"properties": {}}, "ui": {}},  # ty: ignore[unknown-argument]
+        )
+        existing = {
+            "value": "v",
+            "display": "V",
+            "is_active": True,
+            "category": "c",
+            "readonly": False,
+            "schema": {"json": {"properties": {}}, "ui": {}},
+            **on_site,
+        }
+        assert sync._event_type_needs_update(et, existing) is expected
+        d = event_type_difference(et, existing)
+        assert d["other"] is expected
+        assert (d["name"], d["active"]) == (False, False)
+        assert (d["site_only"], d["smart_only"], d["changed"]) == ([], [], [])
+
     def test_v2_runs_choices_phase_before_event_types(
         self, sync_config_v2, mock_er_client
     ):

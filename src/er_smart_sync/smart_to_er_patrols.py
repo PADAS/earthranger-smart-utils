@@ -6,6 +6,7 @@ model syncs used."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,9 @@ class Resolver:
     patrol_types: dict
     event_types: dict
     collection_type: str | None = None
+    # the event type values that are polygons on the site (geometry_type
+    # "Polygon"): their events take a geometry, and das refuses a location
+    polygon_types: set = field(default_factory=set)
 
 
 @dataclass
@@ -149,6 +153,143 @@ def build_patrol(
     return plan
 
 
+POLYGON = "POLYGON"
+# an event type's geometry_type on the site when its events are polygons
+POLYGON_GEOMETRY = "Polygon"
+# A point-only observation of a polygon event type gets a triangle this far
+# from the waypoint to each corner.
+TRIANGLE_RADIUS_M = 10.0
+_METRES_PER_DEGREE = 111_320.0
+
+
+def synthetic_triangle(
+    lon: float, lat: float, radius_m: float = TRIANGLE_RADIUS_M
+) -> list:
+    """A closed ring of [lon, lat]: an equilateral triangle centred on the
+    point, radius_m from the centre to each corner, one corner due north."""
+    d_lat = radius_m / _METRES_PER_DEGREE
+    # a degree of longitude shrinks with the latitude's cosine
+    d_lon = d_lat / max(math.cos(math.radians(lat)), 1e-6)
+    ring = []
+    for bearing in (0.0, 240.0, 120.0):  # counter-clockwise, as GeoJSON asks
+        b = math.radians(bearing)
+        ring.append(
+            [round(lon + d_lon * math.sin(b), 7), round(lat + d_lat * math.cos(b), 7)]
+        )
+    return [*ring, list(ring[0])]
+
+
+def _ring(ring) -> list | None:
+    """The ring as das can draw it, or None when it is not a polygon. A ring
+    whose last position is not its first is closed. A polygon needs three
+    distinct positions, so four with the closing one: SMART exports hold
+    shapes with fewer (a line there and back, a single point)."""
+    if not isinstance(ring, list):
+        return None
+    for c in ring:
+        if not isinstance(c, (list, tuple)) or len(c) < 2:
+            return None
+        if not (_number(c[0]) and _number(c[1])):
+            return None
+    if not ring:
+        return None
+    if list(ring[0][:2]) != list(ring[-1][:2]):
+        ring = [*ring, list(ring[0])]
+    if len(ring) < 4 or len({(c[0], c[1]) for c in ring}) < 3:
+        return None
+    return ring
+
+
+def polygon_rings(value) -> list:
+    """The exterior ring of each polygon in a POLYGON attribute's value (a
+    GeoJSON Polygon or MultiPolygon). das stores an exterior ring only, so
+    holes are left out. Empty for a value that holds no ring to draw."""
+    if not isinstance(value, dict):
+        return []
+    coordinates = value.get("coordinates")
+    if not isinstance(coordinates, list):
+        return []
+    if value.get("type") == "Polygon":
+        polygons = [coordinates]
+    elif value.get("type") == "MultiPolygon":
+        polygons = coordinates
+    else:
+        return []
+    rings = [_ring(p[0]) for p in polygons if isinstance(p, list) and p]
+    return [r for r in rings if r]
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _feature(ring: list, properties: dict) -> dict:
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+        "properties": dict(properties),
+    }
+
+
+# why an event of a polygon type carries a drawn triangle, not SMART's shape
+NO_POLYGON = "no_polygon"  # SMART recorded a point only
+NOT_A_POLYGON = "not_a_polygon"  # SMART's shape has too few distinct points
+
+
+def has_polygon(o: dict) -> bool:
+    """Whether the observation recorded a polygon that can be drawn."""
+    return any(
+        (a.get("type") or "").strip() == POLYGON and polygon_rings(a.get("value"))
+        for a in o.get("attributes") or []
+    )
+
+
+def synthetic_reason(o: dict) -> str | None:
+    """Why the observation's event of a polygon type would carry a drawn
+    triangle: NO_POLYGON, NOT_A_POLYGON, or None when SMART's polygon can be
+    drawn."""
+    if has_polygon(o):
+        return None
+    shaped = any(
+        (a.get("type") or "").strip() == POLYGON and a.get("value") is not None
+        for a in o.get("attributes") or []
+    )
+    return NOT_A_POLYGON if shaped else NO_POLYGON
+
+
+def event_geometry(o: dict, location) -> tuple:
+    """(geometry, reason) for an observation's event of a polygon event
+    type. The geometry is what das takes for an event's `geometry`: a GeoJSON
+    Feature, or a FeatureCollection of one Feature per polygon. Its
+    properties say whether SMART recorded the shape (`smart_synthetic` false,
+    with SMART's own area and perimeter when it gave them) or this import drew
+    it around the waypoint (`smart_synthetic` true). The reason is None for
+    SMART's own shape, else why there is none to draw (see synthetic_reason).
+    The geometry is None when there is neither a polygon nor a position."""
+    features = []
+    for a in o.get("attributes") or []:
+        if (a.get("type") or "").strip() != POLYGON:
+            continue
+        rings = polygon_rings(a.get("value"))
+        properties: dict = {"smart_synthetic": False}
+        for key in ("area", "perimeter"):
+            if _number(a.get(key)):
+                properties[f"smart_{key}"] = a[key]
+        if len(rings) > 1:
+            # SMART's figures are of the whole shape, not of this part
+            properties["smart_parts"] = len(rings)
+        features += [_feature(r, properties) for r in rings]
+    if len(features) == 1:
+        return features[0], None
+    if features:
+        return {"type": "FeatureCollection", "features": features}, None
+    reason = synthetic_reason(o)
+    if location:
+        lon, lat = location
+        return _feature(synthetic_triangle(lon, lat), {"smart_synthetic": True}), reason
+    return None, reason
+
+
 def _choice_key(v) -> str:
     return shorten_choice_value(sanitize_choice_value(str(v)))
 
@@ -157,7 +298,8 @@ def event_value(a: dict):
     """An observation attribute value as the event type built by the data
     model sync stores it (option values are sanitized, shortened keys)."""
     t, v = (a.get("type") or "").strip(), a.get("value")
-    if v is None:
+    if v is None or t == POLYGON:
+        # a polygon is the event's geometry (see event_geometry), not a detail
         return None
     if t in ("LIST", "TREE"):
         return _choice_key(v)
@@ -175,6 +317,9 @@ class WaypointPlan:
     unmapped: list
     # event id -> the files of that event's own observation
     observation_attachments: dict = field(default_factory=dict)
+    # observations whose polygon was left out: their event type is a point
+    # type on the site, so the event carries the waypoint's location only
+    polygons_dropped: list = field(default_factory=list)
 
     def files(self) -> list:
         """(event id, attachments) for each event that has files to carry: an
@@ -250,7 +395,7 @@ def build_waypoint(
             "title": f"SMART {'incident' if incident else 'waypoint'} {w.get('id') or w['uuid']}",
             "event_details": {"smart_": dict(smart)},
         }
-    events, unmapped, own_files = [], [], {}
+    events, unmapped, own_files, polygons_dropped = [], [], {}, []
     for g, o in observations:
         etype = resolver.event_types.get(o["category_hkey"])
         if not etype:
@@ -272,6 +417,26 @@ def build_waypoint(
             "event_type": etype,
             "event_details": details,
         }
+        if etype in resolver.polygon_types:
+            # das refuses a location on an event of a polygon type: the event
+            # takes a geometry, and its details keep where the waypoint was
+            ev.pop("location", None)
+            geometry, reason = event_geometry(o, w.get("location"))
+            if geometry:
+                ev["geometry"] = geometry
+            synthetic = bool(geometry) and reason is not None
+            details["smart_"]["synthetic_geometry"] = synthetic
+            if synthetic:
+                details["smart_"]["synthetic_geometry_reason"] = reason
+            if w.get("location"):
+                lon, lat = w["location"]
+                details["smart_"]["waypoint_location"] = {
+                    "longitude": lon,
+                    "latitude": lat,
+                }
+        elif has_polygon(o):
+            # das refuses a geometry on an event of a point type
+            polygons_dropped.append(o["uuid"])
         rb = reported_by(resolver.subjects.get(o.get("employee_uuid")) or fallback_subject)
         if rb:
             ev["reported_by"] = rb
@@ -283,7 +448,13 @@ def build_waypoint(
     if parent and events and events[0].get("reported_by"):
         parent["reported_by"] = events[0]["reported_by"]   # the group reports as its first observation
     return WaypointPlan(
-        w["uuid"], parent, events, list(w.get("attachments") or []), unmapped, own_files
+        w["uuid"],
+        parent,
+        events,
+        list(w.get("attachments") or []),
+        unmapped,
+        own_files,
+        polygons_dropped,
     )
 
 
