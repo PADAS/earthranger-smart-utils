@@ -1408,3 +1408,60 @@ def test_a_leaf_that_disables_its_inherited_polygon_stays_a_point():
     ets = build_event_types_v2(dm=dm, cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID)
     leaf = next(e for e in ets if e.value.endswith("land_clearing"))
     assert leaf.geometry_type is None
+
+
+def _polygon_variants(first: list, second: list) -> dict:
+    return {
+        "cm_uuid": "cm1",
+        "categories": [
+            {
+                "path": "clearing.a",
+                "hkeyPath": "land.clearing",
+                "display": "Clearing A",
+                "id": "n1",
+                "attributes": [{"key": k} for k in first],
+            },
+            {
+                "path": "clearing.b",
+                "hkeyPath": "land.clearing",
+                "display": "Clearing B",
+                "id": "n2",
+                "attributes": [{"key": k} for k in second],
+            },
+        ],
+        "attributes": [],
+    }
+
+
+_POLYGON_VARIANT_DM = {
+    "attributes": [
+        {"key": "boundary", "type": "POLYGON", "display": "Boundary"},
+        {"key": "note", "type": "TEXT", "display": "Note"},
+    ]
+}
+
+
+def test_consolidated_variants_are_a_polygon_type_when_one_has_a_polygon():
+    (et,) = build_event_types_v2(
+        dm=_POLYGON_VARIANT_DM,
+        cm=_polygon_variants(["boundary", "note"], ["note"]),
+        ca_uuid="ca1",
+        ca_identifier="CA",
+        cm_variant_mode="consolidate",
+    )
+    assert et.geometry_type == "Polygon"
+    assert not [k for k in et.event_schema["json"]["properties"] if "boundary" in k]
+
+
+def test_consolidated_variants_with_only_a_polygon_are_still_built():
+    """The polygon takes no field, so the schema holds the discriminator
+    alone. The type still has to exist: its events carry the shape."""
+    (et,) = build_event_types_v2(
+        dm=_POLYGON_VARIANT_DM,
+        cm=_polygon_variants(["boundary"], ["boundary"]),
+        ca_uuid="ca1",
+        ca_identifier="CA",
+        cm_variant_mode="consolidate",
+    )
+    assert et.geometry_type == "Polygon"
+    assert len(et.event_schema["json"]["properties"]) == 1

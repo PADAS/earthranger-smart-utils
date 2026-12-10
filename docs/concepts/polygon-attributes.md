@@ -32,9 +32,10 @@ before the events are imported.
   type as it is.
 
 EarthRanger's admin does not let you change an event type's geometry type
-after the type is created. The push changes it through the API. Do this
-before the type has events: what EarthRanger does with point events a type
-already has, once the type is a polygon type, has not been tested.
+after the type is created. The push changes it through the API. Events the
+type already has are not changed: each keeps its location and has no
+geometry. It is simpler to make the change before the type has events, so
+that all of its events are polygons.
 
 ## The events
 

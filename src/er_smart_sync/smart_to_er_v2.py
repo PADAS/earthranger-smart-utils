@@ -350,8 +350,10 @@ def _build_consolidated(
         "conditions": [],
     }
 
-    if len(properties) <= 1:
-        # Only the discriminator was added — no variant produced any fields.
+    if len(properties) <= 1 and not has_polygon:
+        # Only the discriminator was added: no variant produced any fields.
+        # Variants with a polygon are still built, since the polygon is the
+        # event's geometry and takes no field.
         return None
 
     et = ERV2EventType(value=value, display=display, is_active=True)
