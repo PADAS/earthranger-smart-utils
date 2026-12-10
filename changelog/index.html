@@ -1393,6 +1393,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../concepts/polygon-attributes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polygon attributes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -2651,6 +2679,7 @@ which carry the full commit-level history.</p>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <p><strong><code>--mode create-only</code> leaves the dropdown options a site already has.</strong> Before, the mode left existing event types alone and still rewrote the display text, order and active state of existing options, and deactivated options the model lacks. Now a create-only push (<code>datamodel --mode create-only</code>, <code>push_datamodel_files(mode="create-only")</code>) creates missing options and writes nothing to the rest. The statistics count options that differ and were left in <code>choices_skipped_by_mode</code>.</p>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
+<p><strong>A SMART <code>POLYGON</code> attribute becomes the event's geometry.</strong> <code>datamodel</code> builds a v2 event type with <code>geometry_type: "Polygon"</code> for a category that has an active <code>POLYGON</code> attribute, and gives the attribute no field. A push that updates event types makes a point type on the site a polygon type; <code>--mode create-only</code> leaves it and reports the difference under <code>other</code>. <code>import-patrols</code> reads each event type's geometry type from the site. An event of a polygon type carries a GeoJSON <code>geometry</code> and no <code>location</code>. An observation of such a type that has only a point gets an equilateral triangle around the waypoint, 10 m from the centre to each corner, marked <code>smart_synthetic: true</code> in the geometry's properties and <code>synthetic_geometry: true</code> in the event's SMART details, which also keep the waypoint's position. When the site's type is a point type the polygon is left out: <code>patrol-preflight</code> warns and the import counts <code>events_polygon_left_out</code>. The bundle schema accepts <code>POLYGON</code> as an attribute type. See <a href="../concepts/polygon-attributes/">Polygon attributes</a>.</p>
 <p><strong>A migrated event sorts by its SMART time.</strong> Each event the patrol and incident import creates now carries <code>sort_at</code>, set to the same waypoint or incident time as <code>time</code>. EarthRanger shows <code>sort_at</code> as the event's <code>updated_at</code> and orders the feed by it, so a migrated event no longer sorts by the day of the load. das sets the value to the current time again when a file, a note or a child event is added, so an event with attachments and the parent of a multi-observation waypoint still show the load time. Events a previous run created are not changed.</p>
 <p><strong><code>patrol-datamodel</code> says when the roster group it was given is not in the patrol configuration.</strong> The run adds the ranger subjects to the group named with <code>--roster-group</code>, and das accepts them as patrol members only when the patrol configuration lists that group, or a group it is nested under, among its member subject groups. When it does not, the checklist now carries a <code>roster_group_unconfigured</code> item that names the group and the admin page. Before, the first sign was <code>patrol-preflight</code> reporting every member as not on the roster.</p>
 <p><strong>The push reports how the site's event types differ from the model.</strong> The statistics carry <code>event_type_differences</code>: one entry for each v2 event type the site has that the push would update, whether the mode updates it or leaves it. An entry names the event type and says what differs: its name, its active state, the fields only the site has (<code>site_only</code>), the fields only the model has (<code>smart_only</code>), the fields both have with different definitions (<code>changed</code>), and anything else (<code>other</code>). The CLI's summary prints the number of entries.</p>
