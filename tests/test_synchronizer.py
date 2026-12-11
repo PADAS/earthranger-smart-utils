@@ -71,7 +71,8 @@ class TestStaticHelpers:
         display = ERSmartSynchronizer.event_category_display
         assert display("smart-050500", "Research") == "smart-050500 Research"
         assert display("smart-050500", None) == "smart-050500"
-        # das names a permission set "View <display> Event Geographic Permissions", 80 at most
+        # das names a permission set "View <display> Event Geographic
+        # Permissions", and the name holds 80 characters
         one = display(
             "smart-050500", "Community monitoring and research 2024 (old) one"
         )
