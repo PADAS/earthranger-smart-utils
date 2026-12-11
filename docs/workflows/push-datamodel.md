@@ -19,7 +19,7 @@ flowchart LR
 
 For each conservation area you sync, you get:
 
-- **One event category** in EarthRanger, named with your `--ca-identifier`.
+- **One event category** in EarthRanger, named with your `--ca-identifier`. With a configurable model the model's name follows it, unless the identifier already ends with that name.
 - **One event type per SMART category leaf** under that event category.
 - **One Choice record per option** of every LIST/MLIST/TREE attribute (v2 only),
   upserted before the event types so the schemas' `$ref` URLs resolve.

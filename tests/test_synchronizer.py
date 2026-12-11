@@ -85,6 +85,59 @@ class TestStaticHelpers:
             len(display("smart-050500", "x" * 33)) == 46
         )  # the longest that fits is kept whole
 
+    def test_an_identifier_that_ends_with_the_models_name_names_it_once(self):
+        calc = ERSmartSynchronizer.calculate_event_category_value
+        display = ERSmartSynchronizer.event_category_display
+        ident, model = "smart-rangers-east_2024", "Rangers East_2024"
+        assert calc(ca_label=ident, cm_label=model) == "smart_rangers_east_2024"
+        assert display(ident, model) == "SMART Rangers East_2024"
+        # as it was before
+        assert (
+            calc(ca_label=ident, cm_label=model, doubled=True)
+            == "smart_rangers_east_2024_rangers_east_2024"
+        )
+        # the separators are each side's own: only letters and digits compare
+        assert calc(ca_label="smart-a-b-old", cm_label="A.B (old)") == "smart_ab_old"
+        # the identifier is the name and nothing else: left as it was, because
+        # the base data model's category has the identifier alone as its value
+        assert (
+            calc(ca_label="rangers-east", cm_label="Rangers East")
+            == "rangers_east_rangers_east"
+        )
+        assert display("rangers-east", "Rangers East") == "rangers-east Rangers East"
+        # another word before the name is kept as it was typed
+        assert display("north-rangers-east", "Rangers East") == "north Rangers East"
+
+    def test_an_identifier_cut_short_still_names_the_model_once(self):
+        calc = ERSmartSynchronizer.calculate_event_category_value
+        display = ERSmartSynchronizer.event_category_display
+        a, b = (
+            "Community monitoring and research 2023",
+            "Community monitoring and research 2024",
+        )
+        ident = "smart-community-monitoring-and"  # 30 characters of smart-<name>
+        assert (
+            calc(ca_label=ident, cm_label=a)
+            == "smart_community_monitoring_and_research_2023"
+        )
+        assert calc(ca_label=ident, cm_label=a) != calc(ca_label=ident, cm_label=b)
+        assert display(ident, a) == "SMART Community monitoring and research 2023"
+
+    def test_an_identifier_that_does_not_name_the_model_is_unchanged(self):
+        calc = ERSmartSynchronizer.calculate_event_category_value
+        display = ERSmartSynchronizer.event_category_display
+        assert (
+            calc(ca_label="smart-050500", cm_label="Research")
+            == "smart_050500_research"
+        )
+        assert display("smart-050500", "Research") == "smart-050500 Research"
+        # a short shared beginning is not a cut name
+        assert calc(ca_label="north-res", cm_label="Research") == "north_res_research"
+        # the name inside a word is not the name
+        assert (
+            calc(ca_label="preresearch", cm_label="Research") == "preresearch_research"
+        )
+
     def test_calculate_event_category_value_empty_raises(self):
         with pytest.raises(ValueError):
             ERSmartSynchronizer.calculate_event_category_value(ca_label="")

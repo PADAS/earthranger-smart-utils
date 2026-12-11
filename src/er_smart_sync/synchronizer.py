@@ -44,6 +44,39 @@ logger = logging.getLogger(__name__)
 # longest name das derives from a category's display adds 34 to it.
 EVENT_CATEGORY_VALUE_MAX = 67
 EVENT_CATEGORY_DISPLAY_MAX = 80 - len("View  Event Geographic Permissions")
+# How much of a model's name an identifier must end with to count as naming
+# it, when the identifier was cut and does not hold the whole name.
+_CUT_NAME_MIN = 8
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _before_model_name(identifier: str, cm_name: str) -> str | None:
+    """What the identifier has before the configurable model's name, when it
+    ends with that name; None when it does not, and "" when the identifier
+    is the name and nothing else (the callers leave that one as it is: the
+    base data model's category has the identifier alone as its value).
+
+    A caller that derives the identifier from the model's name (smart-able's
+    default is smart-<name>, cut to 30 characters) would otherwise get the
+    name twice in the category. The two are compared by their letters and
+    digits alone, because each side writes the separators its own way. The
+    identifier ends with the name when a part of it that starts at a
+    separator is the whole name, or the beginning of the name and at least
+    8 letters long (a cut name)."""
+    name = _letters(cm_name)
+    if not name:
+        return None
+    for i in range(len(identifier)):
+        if i and identifier[i - 1] not in "_- ":
+            continue
+        tail = _letters(identifier[i:])
+        if tail and name.startswith(tail):
+            if tail == name or len(tail) >= _CUT_NAME_MIN:
+                return identifier[:i].rstrip("_- ")
+    return None
 
 
 # Exceptions that should never be retried — they reflect permanent client errors.
@@ -591,6 +624,16 @@ class ERSmartSynchronizer:
             ca_label=ca_identifier,
             cm_label=getattr(cm, "_name", None),
         )
+        # A site that has the category from before the model was named once
+        # keeps it: its event types are there.
+        doubled = self.calculate_event_category_value(
+            ca_label=ca_identifier, cm_label=getattr(cm, "_name", None), doubled=True
+        )
+        if doubled != event_category_value and any(
+            isinstance(x, dict) and x.get("value") == doubled
+            for x in existing_event_categories or []
+        ):
+            event_category_value = doubled
         existing_event_types = None
         if self.additive:
             existing_event_types = self._existing_event_types()
@@ -965,10 +1008,18 @@ class ERSmartSynchronizer:
 
     @staticmethod
     def calculate_event_category_value(
-        ca_label: str, cm_label: str | None = None
+        ca_label: str, cm_label: str | None = None, *, doubled: bool = False
     ) -> str:
+        """The event category's value: the identifier, then the configurable
+        model's name. When the identifier already ends with the model's name
+        (see `_before_model_name`), the name is not added a second time;
+        `doubled` gives the value as it was before that rule."""
         if not ca_label:
             raise ValueError("ca_label is required")
+        if cm_label and not doubled:
+            head = _before_model_name(ca_label, cm_label)
+            if head:
+                ca_label = head
 
         translation = str.maketrans(
             {
@@ -1008,14 +1059,22 @@ class ERSmartSynchronizer:
     @staticmethod
     def event_category_display(ca_identifier: str, cm_name: str | None = None) -> str:
         """The event category's name on the site: the identifier, then the
-        configurable model's name.
+        configurable model's name. When the identifier already ends with the
+        model's name, the name is shown once, after what the identifier has
+        before it: "smart-rangers_2024" and "Rangers_2024" give "SMART
+        Rangers_2024".
 
         das names two permission sets after a new category, the longer one
         "View <display> Event Geographic Permissions", and a permission set's
         name holds 80 characters: das answers 500 to a longer one. So a
         display of more than 46 characters is cut, and ends with four hex
         digits of the whole name so that two long names stay apart."""
-        display = f"{ca_identifier} {cm_name}" if cm_name else ca_identifier
+        head = _before_model_name(ca_identifier, cm_name) if cm_name else None
+        if head:
+            head = "SMART" if head.lower() == "smart" else head
+            display = f"{head} {cm_name}"
+        else:
+            display = f"{ca_identifier} {cm_name}" if cm_name else ca_identifier
         if len(display) <= EVENT_CATEGORY_DISPLAY_MAX:
             return display
         digest = hashlib.sha256(display.encode("utf-8")).hexdigest()[:4]

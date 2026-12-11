@@ -578,6 +578,84 @@ def test_include_base_datamodel_pushes_both_dm_and_cm(tmp_path):
     assert len(set(posted_categories)) == 2
 
 
+_NAMED_ONCE_DM = """<?xml version="1.0" encoding="UTF-8"?>
+<DataModel>
+  <attributes>
+    <attribute key="note" type="TEXT" isrequired="false">
+      <names language_code="en" value="Note"/>
+    </attribute>
+  </attributes>
+  <categories>
+    <category key="c" path="c" hkeyPath="c" isactive="true" ismultiple="false">
+      <names language_code="en" value="C"/>
+      <attribute attributekey="note" isactive="true"/>
+    </category>
+  </categories>
+</DataModel>
+"""
+_NAMED_ONCE_CM = """<?xml version="1.0" encoding="UTF-8"?>
+<ConfigurableModel>
+  <name language_code="en" value="Rangers East_2024"/>
+  <nodes>
+    <node key="c" categoryKey="c" categoryHkey="c.">
+      <name language_code="en" value="C"/>
+      <attribute attributeKey="note">
+        <option id="IS_VISIBLE" doubleValue="1.0"/>
+      </attribute>
+    </node>
+  </nodes>
+  <attributeConfig key="note"/>
+</ConfigurableModel>
+"""
+
+
+def _push_named_once(tmp_path, categories):
+    (tmp_path / "dm.xml").write_text(_NAMED_ONCE_DM)
+    (tmp_path / "cm.xml").write_text(_NAMED_ONCE_CM)
+    mock_inner = MagicMock()
+    mock_inner.get_event_categories.return_value = categories
+    mock_inner.get_event_types.return_value = []
+    with patch("er_smart_sync.synchronizer.ERClient", return_value=mock_inner):
+        result = CliRunner().invoke(
+            main,
+            [
+                "datamodel",
+                "--er-endpoint",
+                "https://er.example.com/api/v1.0",
+                "--er-token",
+                "x",
+                "--from-file",
+                str(tmp_path / "dm.xml"),
+                "--cm-from-file",
+                str(tmp_path / "cm.xml"),
+                "--ca-identifier",
+                "smart-rangers-east_2024",
+            ],
+        )
+    if result.exit_code != 0 and result.exception:
+        raise result.exception
+    return mock_inner
+
+
+def test_a_category_named_from_the_model_holds_the_name_once(tmp_path):
+    site = _push_named_once(tmp_path, [])
+    (call,) = site.post_event_category.call_args_list
+    assert call.kwargs["data"] == {
+        "value": "smart_rangers_east_2024",
+        "display": "SMART Rangers East_2024",
+    }
+
+
+def test_a_site_with_the_category_of_before_keeps_it(tmp_path):
+    before = "smart_rangers_east_2024_rangers_east_2024"
+    site = _push_named_once(
+        tmp_path, [{"id": "1", "value": before, "display": "as it was"}]
+    )
+    site.post_event_category.assert_not_called()
+    calls = str(site.mock_calls)
+    assert before in calls and "'smart_rangers_east_2024'" not in calls
+
+
 def test_include_base_datamodel_requires_cm_from_file():
     runner = CliRunner()
     result = runner.invoke(
@@ -1285,13 +1363,30 @@ def test_datamodel_additive_is_refused_for_v1_before_any_write(tmp_path, monkeyp
     from er_smart_sync.cli import main
 
     made = []
-    monkeypatch.setattr("er_smart_sync.cli._make_synchronizer", lambda config, ctx=None: made.append(1) or MagicMock())
+    monkeypatch.setattr(
+        "er_smart_sync.cli._make_synchronizer",
+        lambda config, ctx=None: made.append(1) or MagicMock(),
+    )
     dm_file = tmp_path / "dm.xml"
     dm_file.write_text("<datamodel/>")
     result = CliRunner().invoke(
         main,
-        ["datamodel", "--from-file", str(dm_file), "--er-endpoint", "https://x/api/v1.0", "--er-token", "t",
-         "--er-id", "i", "--ca-identifier", "TEST", "--event-type-version", "v1", "--additive"],
+        [
+            "datamodel",
+            "--from-file",
+            str(dm_file),
+            "--er-endpoint",
+            "https://x/api/v1.0",
+            "--er-token",
+            "t",
+            "--er-id",
+            "i",
+            "--ca-identifier",
+            "TEST",
+            "--event-type-version",
+            "v1",
+            "--additive",
+        ],
     )
     assert result.exit_code != 0 and "additive needs v2 event types" in result.output
 
@@ -1303,9 +1398,20 @@ def test_datamodel_additive_needs_a_file():
 
     result = CliRunner().invoke(
         main,
-        ["datamodel", "--er-endpoint", "https://x/api/v1.0", "--er-token", "t",
-         "--smart-api", "https://smart.example/server", "--smart-username", "u",
-         "--smart-password", "p", "--additive"],
+        [
+            "datamodel",
+            "--er-endpoint",
+            "https://x/api/v1.0",
+            "--er-token",
+            "t",
+            "--smart-api",
+            "https://smart.example/server",
+            "--smart-username",
+            "u",
+            "--smart-password",
+            "p",
+            "--additive",
+        ],
     )
     assert result.exit_code != 0
     assert "--additive requires --from-file" in result.output
@@ -2858,11 +2964,7 @@ def test_inspect_datamodel_config_needs_no_earthranger_block(tmp_path):
     dm_file.write_text(_spanish_only_dm_xml())
     config_file = tmp_path / "sync.yaml"
     config_file.write_text(
-        "smart:\n"
-        "  endpoint: ''\n"
-        "  login: ''\n"
-        "  password: ''\n"
-        "  use_language_code: es\n"
+        "smart:\n  endpoint: ''\n  login: ''\n  password: ''\n  use_language_code: es\n"
     )
 
     runner = CliRunner()
