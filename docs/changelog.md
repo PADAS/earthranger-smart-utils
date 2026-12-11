@@ -7,6 +7,10 @@ which carry the full commit-level history.
 
 ## Unreleased
 
+### Fixed
+
+**A long configurable model name no longer fails the push.** EarthRanger names two permission sets after a new event category's display, and answers 500 ("value too long for type character varying(80)") when the display has more than 46 characters. The display is the category identifier and the model's name, with no limit. A display over 46 characters is now cut and ends with four hex digits of the whole name; a value over 67 characters, the length das stores, is cut the same way with eight. Shorter ones are unchanged, and a category already on the site is found by its value as before.
+
 ### Changed
 
 **`--mode create-only` leaves the dropdown options a site already has.** Before, the mode left existing event types alone and still rewrote the display text, order and active state of existing options, and deactivated options the model lacks. Now a create-only push (`datamodel --mode create-only`, `push_datamodel_files(mode="create-only")`) creates missing options and writes nothing to the rest. The statistics count options that differ and were left in `choices_skipped_by_mode`.

@@ -43,6 +43,48 @@ class TestStaticHelpers:
         result = ERSmartSynchronizer.calculate_event_category_value(ca_label="TestArea")
         assert result == "testarea"
 
+    def test_a_long_event_category_value_is_cut_to_what_das_stores(self):
+        calc = ERSmartSynchronizer.calculate_event_category_value
+        long_a = calc(
+            ca_label="smart-050500",
+            cm_label="A model with a very long name " * 3 + "one",
+        )
+        long_b = calc(
+            ca_label="smart-050500",
+            cm_label="A model with a very long name " * 3 + "two",
+        )
+        assert len(long_a) == 67 and len(long_b) == 67 and long_a != long_b
+        assert long_a.startswith("smart_050500_a_model_with_a_very_long_name")
+        assert long_a == calc(
+            ca_label="smart-050500",
+            cm_label="A model with a very long name " * 3 + "one",
+        )
+        # one that fits is not changed
+        assert (
+            calc(ca_label="smart-050500", cm_label="Research")
+            == "smart_050500_research"
+        )
+
+    def test_a_long_event_category_display_leaves_room_for_the_permission_set_name(
+        self,
+    ):
+        display = ERSmartSynchronizer.event_category_display
+        assert display("smart-050500", "Research") == "smart-050500 Research"
+        assert display("smart-050500", None) == "smart-050500"
+        # das names a permission set "View <display> Event Geographic
+        # Permissions", and the name holds 80 characters
+        one = display(
+            "smart-050500", "Community monitoring and research 2024 (old) one"
+        )
+        two = display(
+            "smart-050500", "Community monitoring and research 2024 (old) two"
+        )
+        assert len("View {} Event Geographic Permissions".format(one)) <= 80
+        assert one != two and one.startswith("smart-050500 Community monitoring")
+        assert (
+            len(display("smart-050500", "x" * 33)) == 46
+        )  # the longest that fits is kept whole
+
     def test_calculate_event_category_value_empty_raises(self):
         with pytest.raises(ValueError):
             ERSmartSynchronizer.calculate_event_category_value(ca_label="")
