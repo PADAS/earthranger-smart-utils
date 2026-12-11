@@ -441,3 +441,23 @@ def test_quiet_erclient_is_per_thread_and_leaves_the_level_alone():
         assert seen == [True]  # another thread's records still get through
         assert log.level == level
     assert passes() and log.level == level
+
+
+def test_an_event_type_schema_is_read_as_das_serves_it():
+    """das serves a v2 event type's schema as a JSON string holding `json`
+    and `ui`; a test site may hand a dict."""
+    import json
+
+    js = {"type": "object", "properties": {"note": {"type": "string"}}}
+    c = _client()
+    api = ERPatrolAPI(c)
+    for served in (json.dumps({"json": js, "ui": {}}), {"json": js, "ui": {}}):
+        c.get_event_type.return_value = {"value": "t", "schema": served}
+        assert api.event_type_schema("t") == js
+    c.get_event_type.assert_called_with(
+        event_type_name="t", version="v2", include_schema=True
+    )
+    for served in (None, "", "not json", "[]", json.dumps({"ui": {}})):
+        c.get_event_type.return_value = {"value": "t", "schema": served}
+        assert api.event_type_schema("t") is None
+    assert api.event_type_schema("t", "v1") is None

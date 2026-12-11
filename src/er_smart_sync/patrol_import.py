@@ -118,6 +118,7 @@ def _resolver(api, bundle: Bundle, report: PreflightReport) -> tuple:
         patrol_types={p.transport_uuid: p.value for p in build_patrol_types(bundle)},
         event_types=dict(report.event_types_map),
         polygon_types=set(report.polygon_event_types),
+        event_type_variants=dict(report.event_type_variants),
         collection_type=None,
     ), subjects
 

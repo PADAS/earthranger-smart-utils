@@ -5,12 +5,13 @@ finding names the patrols it affects so the importer can skip just those.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field
 
 from .bundle import Bundle
-from .choices import _fetch_existing
+from .choices import _fetch_existing, sanitize_choice_value
 from .smart_to_er_patrol_schema import (
     CHOICE_FIELD_CLASS,
     CHOICE_FIELD_MANDATE,
@@ -86,6 +87,9 @@ class PreflightReport:
     # of those event types, the ones that are polygons on the site: their
     # events are written with a geometry and no location
     polygon_event_types: set = field(default_factory=set)
+    # category hkey -> its variant event types on the site, for the categories
+    # whose event type (in event_types_map) was chosen among them
+    event_type_variants: dict = field(default_factory=dict)
 
     @property
     def blocking(self) -> list:
@@ -209,7 +213,9 @@ def check_observers(ctx: PreflightContext) -> list:
     bad, affected = [], set()
     for p in ctx.bundle.patrols:
         for leg in p["legs"]:
-            covered = any(m.get("employee_uuid") in with_subject for m in leg.get("members") or [])
+            covered = any(
+                m.get("employee_uuid") in with_subject for m in leg.get("members") or []
+            )
             if covered:
                 continue
             for w in leg["waypoints"]:
@@ -307,6 +313,7 @@ def run_preflight(
     return PreflightReport(
         event_types_map=dict(ctx.cache.get("event_types_map") or {}),
         polygon_event_types=set(ctx.cache.get("polygon_event_types") or ()),
+        event_type_variants=dict(ctx.cache.get("event_type_variants") or {}),
         findings=findings,
         context={
             "conservation_area": {
@@ -764,8 +771,6 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # The prefixes the data model sync writes: smart-ca-import (--from-file) or the
 # CA uuid (Connect), optionally followed by a configurable model uuid.
 _KNOWN_PREFIX = rf"(?:smart-ca-import|{_UUID})(?:_{_UUID})?"
-# A configurable model in split mode appends _<display slug>_<8 hex> per variant.
-_VARIANT_TAIL = r"_.+_[0-9a-f]{8}"
 
 
 def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
@@ -790,12 +795,12 @@ def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
         for e in event_types
         if e.get("value") and not e.get("is_active", True)
     ]
+    displays = _displays(event_types)
     head = re.escape(prefix.lower()) if prefix else _KNOWN_PREFIX
     chosen, ambiguous, unmatched, variants = {}, {}, [], {}
     for hkey in sorted(_observed_categories(bundle)):
         path = re.escape(category_path(hkey))
         exact = re.compile(rf"^{head}_{path}$")
-        variant = re.compile(rf"^{head}_{path}{_VARIANT_TAIL}$")
         candidates = sorted(v for v in active if exact.match(v)) or sorted(
             v for v in inactive if exact.match(v)
         )
@@ -804,12 +809,121 @@ def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
         elif candidates:
             ambiguous[hkey] = candidates
         else:
-            split = sorted(v for v in active if variant.match(v))
+            # a variant of a category below this one has the same shape: left out
+            split = sorted(
+                v
+                for v in active
+                if variant_head(hkey, v, displays.get(v), prefix) is not _BELOW
+            )
             if split:
                 variants[hkey] = split
             else:
                 unmatched.append(hkey)
     return chosen, ambiguous, unmatched, variants
+
+
+def _displays(event_types: list) -> dict:
+    return {e["value"].lower(): e.get("display") for e in event_types if e.get("value")}
+
+
+_BELOW = object()
+
+
+def variant_head(hkey: str, value: str, display, prefix: str | None):
+    """What a variant event type's value begins with, up to the form's name
+    (<prefix>_<category path>), when the value is a variant of this category.
+
+    A value reads <prefix>_<category path>_<form slug>_<8 hex>, and both the
+    path and the slug hold underscores, so the value alone does not say where
+    one ends: animals_bushmeat_ranger_form is the form "Bushmeat ranger form"
+    of animals, or the form "Ranger form" of animals.bushmeat. The event
+    type's display is the form's name, and settles it.
+
+    Returns the head when the display confirms the value is this category's;
+    _BELOW when the value is not a variant of it, or is one of a category
+    below it; None when the display does not say (it was renamed on the site).
+    """
+    head = re.escape(prefix.lower()) if prefix else _KNOWN_PREFIX
+    path = re.escape(category_path(hkey))
+    m = re.match(rf"^({head}_{path})_(.+)_[0-9a-f]{{8}}$", value.lower())
+    if not m:
+        return _BELOW
+    slug = sanitize_choice_value(display) if isinstance(display, str) else ""
+    if m.group(2) == slug:
+        return m.group(1)
+    if slug and m.group(2).endswith("_" + slug):
+        return _BELOW
+    return None
+
+
+# What of a field's definition says what an event may hold in it. Its title
+# and description are how a form words it, and `deprecated` is whether a form
+# shows it: two forms of one category differ in those and hold the same data.
+_FIELD_WORDING = ("title", "description", "deprecated")
+
+
+def _fields(schema) -> dict | None:
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    return props if isinstance(props, dict) else None
+
+
+def _holds(definition) -> str:
+    kept = (
+        {k: v for k, v in definition.items() if k not in _FIELD_WORDING}
+        if isinstance(definition, dict)
+        else definition
+    )
+    return json.dumps(kept, sort_keys=True)
+
+
+def _shown(fields: dict) -> set:
+    return {
+        k
+        for k, d in fields.items()
+        if not (isinstance(d, dict) and d.get("deprecated"))
+    }
+
+
+def widest_variant(schemas: dict, head: str, polygon=frozenset()) -> str | None:
+    """Of a category's variant event types, the one that can take any of the
+    category's observations with every value shown, or None when there is
+    none. `schemas` is {event type value: its JSON schema}; `head` is what the
+    values begin with, up to the form's name (<prefix>_<category path>);
+    `polygon` holds the values that are polygon event types.
+
+    SMART does not record which form an observation was made on. The variants
+    are comparable when each field two of them share holds the same thing in
+    both: the same type and the same choice list. Among comparable variants
+    the widest has every field any of them has, and shows every field any of
+    them shows. A polygon is not a field of the schema: it is the event's
+    geometry, and only a polygon event type takes one. So when any variant is
+    a polygon type, the widest is one too. When several are equally wide, the
+    one whose form is named as the category is taken, else the first by
+    value."""
+    fields = {v: _fields(s) for v, s in schemas.items()}
+    if not fields or any(f is None for f in fields.values()):
+        return None
+    held: dict = {}
+    for f in fields.values():
+        for key, definition in f.items():
+            if held.setdefault(key, _holds(definition)) != _holds(definition):
+                return None  # not comparable
+    shown = set().union(*[_shown(f) for f in fields.values()])
+    widest = sorted(
+        v
+        for v, f in fields.items()
+        if set(f) == set(held)
+        and _shown(f) >= shown
+        and (v in polygon or not polygon & set(fields))
+    )
+    if not widest:
+        return None
+    category = head.rsplit("_", 1)[-1]
+    for v in widest:
+        form = v[len(head) + 1 :].rsplit("_", 1)[0] if v.startswith(head + "_") else ""
+        if form.replace("_", "") == category:
+            return v
+    return widest[0]
 
 
 def _event_categories(ctx: PreflightContext) -> dict:
@@ -844,11 +958,35 @@ def check_event_types(ctx: PreflightContext) -> list:
         ctx.bundle, ets, ctx.event_type_prefix
     )
     ctx.cache["event_types_map"] = chosen
+    # A category with only variant event types (one per form of a configurable
+    # model): its observations go to the widest variant, when there is one
     polygon_values = {
         e["value"].lower()
         for e in ets
         if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
     }
+    displays = _displays(ets)
+    widened: dict = {}
+    for hkey, values in sorted(variants.items()):
+        heads = {
+            variant_head(hkey, v, displays.get(v), ctx.event_type_prefix)
+            for v in values
+        }
+        if len(heads) != 1 or None in heads:
+            continue  # a display does not confirm the form: not ours to choose
+        schemas = {
+            v: ctx.once(
+                f"event_type_schema:{v}",
+                lambda v=v: ctx.api.event_type_schema(v, ctx.event_type_version),
+            )
+            for v in values
+        }
+        target = widest_variant(schemas, heads.pop(), polygon_values)
+        if target:
+            chosen[hkey] = target
+            widened[hkey] = list(values)
+    variants = {h: v for h, v in variants.items() if h not in widened}
+    ctx.cache["event_type_variants"] = widened
     polygon_types = {v for v in chosen.values() if v.lower() in polygon_values}
     ctx.cache["polygon_event_types"] = polygon_types
     used = _observed_categories(ctx.bundle)
@@ -877,9 +1015,7 @@ def check_event_types(ctx: PreflightContext) -> list:
             r = fallbacks[h]
             parts = [f"{sum(r.values()) - r.get(NOT_A_POLYGON, 0)} with a point only"]
             if r.get(NOT_A_POLYGON):
-                parts.append(
-                    f"{r[NOT_A_POLYGON]} whose SMART shape was not a polygon"
-                )
+                parts.append(f"{r[NOT_A_POLYGON]} whose SMART shape was not a polygon")
             return f"{h}: {chosen[h]} ({', '.join(parts)})"
 
         out.append(
@@ -986,18 +1122,44 @@ def check_event_types(ctx: PreflightContext) -> list:
                 affected=set().union(*[used[h] for h in retired]),
             )
         )
+    if widened:
+        out.append(
+            Finding.of(
+                "event_types",
+                WARNING,
+                f"{len(widened)} observed categor(ies) have one event type per "
+                "form of the configurable model; their observations go to the "
+                "widest one",
+                "Nothing to do. SMART does not record which form an observation "
+                "was made on. The forms hold the same fields with the same "
+                "choices, and one of them shows every field that any of them "
+                "shows: each observation is imported as an event of that type, "
+                "so no value is hidden. The event's details list the types it "
+                "was chosen from (smart_.event_type_chosen_from).",
+                [
+                    f"{h}: {chosen[h]} (chosen from {', '.join(v)})"
+                    for h, v in sorted(widened.items())
+                ],
+                affected=set().union(*[used[h] for h in widened]),
+            )
+        )
     if variants:
         out.append(
             Finding.of(
                 "event_types",
                 BLOCKING,
                 f"{len(variants)} observed categor(ies) exist only as configurable "
-                "model variants (one event type per form)",
-                "import-patrols cannot yet tell which variant an observation "
-                "belongs to, and a consolidated push stores its fields under "
-                "other names, so these patrols cannot be imported yet. Run "
-                "import-patrols with --allow-blocking to import the others; "
-                "these need a variant mapping (a follow-up).",
+                "model variants (one event type per form), and no form is the "
+                "widest",
+                "SMART does not record which form an observation was made on. "
+                "When one form has every field of the others, with the same "
+                "choices, and shows every field they show, the observations go "
+                "to it. Here the forms differ: a field is on one and not on "
+                "another, or holds other choices, or each form hides a field "
+                "that another shows. A consolidated push stores its fields "
+                "under other names, so it is not a fix. Run import-patrols "
+                "with --allow-blocking to import the other patrols; these "
+                "need a variant mapping (a follow-up).",
                 [f"{h}: {', '.join(v)}" for h, v in sorted(variants.items())],
                 affected=set().union(*[used[h] for h in variants]),
             )
@@ -1121,6 +1283,7 @@ def render_json(report: PreflightReport) -> str:
             "warnings": [f.to_dict() for f in report.warnings],
             "event_types_map": report.event_types_map,
             "polygon_event_types": sorted(report.polygon_event_types),
+            "event_type_variants": report.event_type_variants,
         },
         indent=1,
         ensure_ascii=False,

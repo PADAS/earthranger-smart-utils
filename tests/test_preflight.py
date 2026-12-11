@@ -208,6 +208,8 @@ class SiteFake:
         self.subjects = subjects or []
         self.groups = groups or {}
         self.event_types = event_types or []
+        # event type value -> its JSON schema, for the types whose schema is read
+        self.event_type_schemas: dict = {}
         self.er = MagicMock()
 
     def patrol_schemas_enabled(self):
@@ -247,6 +249,9 @@ class SiteFake:
 
     def list_event_types(self, version="v2"):
         return list(self.event_types)
+
+    def event_type_schema(self, value, version="v2"):
+        return self.event_type_schemas.get(value)
 
     def choice_records(self, field):
         return [
@@ -764,8 +769,11 @@ def test_observers_warns_only_when_nobody_can_be_said_to_have_reported(tmp_path)
     subjects, so each event is reported by the leg's leader: no finding. A leg with
     no members leaves its observations unreported, and that is reported."""
     b = load_bundle(FIXTURE)
-    api = MagicMock()   # the site has a subject for every member
-    api.list_subjects.return_value = [{"id": f"s{i}", "additional": {"smart_member_id": m}} for i, m in enumerate(sorted(b.member_uuids()))]
+    api = MagicMock()  # the site has a subject for every member
+    api.list_subjects.return_value = [
+        {"id": f"s{i}", "additional": {"smart_member_id": m}}
+        for i, m in enumerate(sorted(b.member_uuids()))
+    ]
     assert run_preflight(api, b, checks=[check_observers]).findings == []
 
     def edit(name, doc):
@@ -774,7 +782,11 @@ def test_observers_warns_only_when_nobody_can_be_said_to_have_reported(tmp_path)
 
     b2 = _edited(tmp_path, edit)
     (f,) = run_preflight(api, b2, checks=[check_observers]).findings
-    n = sum(len(g["observations"]) for w in b2.patrols[0]["legs"][0]["waypoints"] for g in w["observation_groups"])
+    n = sum(
+        len(g["observations"])
+        for w in b2.patrols[0]["legs"][0]["waypoints"]
+        for g in w["observation_groups"]
+    )
     assert f.code == "observers" and f.level == WARNING and f.count == n and n > 0
     assert f.affected_patrols == [b2.patrols[0]["uuid"]]
 
@@ -797,7 +809,11 @@ def _with_polygons(tmp_path, hkey, value):
                         for o in g["observations"]:
                             if o.get("category_hkey") == hkey:
                                 o["attributes"].append(
-                                    {"key": "boundary", "type": "POLYGON", "value": value}
+                                    {
+                                        "key": "boundary",
+                                        "type": "POLYGON",
+                                        "value": value,
+                                    }
                                 )
 
     return _edited(tmp_path, edit)
@@ -808,7 +824,11 @@ def _site_types(observed, polygon=()):
         {
             "value": f"smart-ca-import_{category_path(h)}",
             "is_active": True,
-            **({"geometry_type": "Polygon"} if h in polygon else {"geometry_type": "Point"}),
+            **(
+                {"geometry_type": "Polygon"}
+                if h in polygon
+                else {"geometry_type": "Point"}
+            ),
         }
         for h in observed
     ]
@@ -819,7 +839,9 @@ def test_report_names_the_polygon_event_types_of_the_site():
     observed = _observed(b)
     ets = _site_types(observed, polygon=observed[:1])
     report = run_preflight(SiteFake(b, event_types=ets), b, checks=[check_event_types])
-    assert report.polygon_event_types == {f"smart-ca-import_{category_path(observed[0])}"}
+    assert report.polygon_event_types == {
+        f"smart-ca-import_{category_path(observed[0])}"
+    }
     doc = json.loads(render_json(report))
     assert doc["polygon_event_types"] == sorted(report.polygon_event_types)
 
@@ -884,7 +906,10 @@ def test_point_only_observations_of_a_polygon_type_are_a_warning():
 def test_a_smart_shape_that_is_not_a_polygon_is_named_in_the_same_warning(tmp_path):
     hkey = _observed(load_bundle(FIXTURE))[0]
     # three points, two of them distinct: a line there and back
-    line = {"type": "MultiPolygon", "coordinates": [[[[11.0, -0.2], [11.001, -0.2], [11.0, -0.2]]]]}
+    line = {
+        "type": "MultiPolygon",
+        "coordinates": [[[[11.0, -0.2], [11.001, -0.2], [11.0, -0.2]]]],
+    }
     b = _with_polygons(tmp_path, hkey, line)
     observed, n = _observed(b), _count(b, hkey)
     site = SiteFake(b, event_types=_site_types(observed, polygon=[hkey]))
@@ -898,3 +923,212 @@ def test_a_smart_shape_that_is_not_a_polygon_is_named_in_the_same_warning(tmp_pa
     assert not run_preflight(
         SiteFake(b, event_types=_site_types(observed)), b, checks=[check_event_types]
     ).findings
+
+
+# ── variants of one category: the widest one takes its observations ──
+
+
+def _field(ref=None, *, deprecated=False, title="T"):
+    f = {"type": "string", "title": title, "description": "", "deprecated": deprecated}
+    if ref:
+        f["anyOf"] = [{"$ref": f"/api/v2.0/schemas/choices.json?field={ref}"}]
+    return f
+
+
+def _schema(**fields):
+    return {"type": "object", "properties": fields}
+
+
+def test_the_widest_variant_shows_every_field_the_others_show():
+    from er_smart_sync.preflight import widest_variant
+
+    injured = _schema(species=_field("sp"), injury=_field("inj"), note=_field())
+    sick = _schema(
+        note=_field(title="Remarks"),
+        species=_field("sp"),
+        injury=_field("inj", deprecated=True),
+    )
+    assert widest_variant(
+        {"x_sick_11111111": sick, "x_injured_22222222": injured}, "x"
+    ) == ("x_injured_22222222")
+
+
+def test_no_variant_is_widest_when_each_hides_a_field_the_other_shows():
+    from er_smart_sync.preflight import widest_variant
+
+    a = _schema(one=_field(), two=_field(deprecated=True))
+    b = _schema(one=_field(deprecated=True), two=_field())
+    assert widest_variant({"x_a_11111111": a, "x_b_22222222": b}, "x") is None
+
+
+def test_no_variant_is_widest_when_one_lacks_a_field():
+    from er_smart_sync.preflight import widest_variant
+
+    a = _schema(one=_field(), two=_field())
+    b = _schema(one=_field(), three=_field())
+    assert widest_variant({"x_a_11111111": a, "x_b_22222222": b}, "x") is None
+
+
+def test_variants_whose_shared_field_differs_are_not_comparable():
+    from er_smart_sync.preflight import widest_variant
+
+    a = _schema(one=_field("list_a"), two=_field())
+    b = _schema(one=_field("list_b"))
+    assert widest_variant({"x_a_11111111": a, "x_b_22222222": b}, "x") is None
+
+
+def test_a_field_no_variant_shows_does_not_count():
+    from er_smart_sync.preflight import widest_variant
+
+    a = _schema(one=_field(), old=_field(deprecated=True))
+    b = _schema(one=_field(), old=_field(deprecated=True))
+    assert widest_variant({"x_b_22222222": b, "x_a_11111111": a}, "x") == "x_a_11111111"
+
+
+def test_equally_wide_variants_prefer_the_form_named_as_the_category():
+    from er_smart_sync.preflight import widest_variant
+
+    s = _schema(one=_field())
+    head = "smart-ca-import_wildlife_injuredanimal"
+    values = {f"{head}_a_form_11111111": s, f"{head}_injured_animal_22222222": s}
+    assert widest_variant(values, head) == f"{head}_injured_animal_22222222"
+    # no form is named as the category: the first by value
+    values = {f"{head}_b_form_22222222": s, f"{head}_a_form_11111111": s}
+    assert widest_variant(values, head) == f"{head}_a_form_11111111"
+
+
+def test_a_variant_whose_schema_cannot_be_read_leaves_none_widest():
+    from er_smart_sync.preflight import widest_variant
+
+    assert (
+        widest_variant(
+            {"x_a_11111111": _schema(one=_field()), "x_b_22222222": None}, "x"
+        )
+        is None
+    )
+
+
+def _variant_site(b, schemas_of):
+    observed = _observed(b)
+    ets = [
+        {"value": f"smart-ca-import_{category_path(h)}", "is_active": True}
+        for h in observed[1:]
+    ]
+    head = f"smart-ca-import_{CM_UUID}_{category_path(observed[0])}"
+    wide, narrow = f"{head}_injured_animal_0a1b2c3d", f"{head}_sick_animal_4e5f6a7b"
+    ets += [
+        {"value": wide, "display": "Injured Animal", "is_active": True},
+        {"value": narrow, "display": "Sick Animal", "is_active": True},
+    ]
+    site = SiteFake(b, event_types=ets)
+    site.event_type_schemas = dict(zip((wide, narrow), schemas_of, strict=True))
+    return site, observed[0], wide, narrow
+
+
+def test_observations_of_a_category_with_variants_go_to_the_widest():
+    b = load_bundle(FIXTURE)
+    site, hkey, wide, narrow = _variant_site(
+        b,
+        (
+            _schema(species=_field("sp"), injury=_field("inj")),
+            _schema(species=_field("sp"), injury=_field("inj", deprecated=True)),
+        ),
+    )
+    report = run_preflight(site, b, checks=[check_event_types])
+    (f,) = report.findings
+    assert f.level == WARNING and "widest" in f.message
+    assert any(wide in e and narrow in e for e in f.examples)
+    assert report.event_types_map[hkey] == wide
+    assert report.event_type_variants == {hkey: [wide, narrow]}
+    assert json.loads(render_json(report))["event_type_variants"] == {
+        hkey: [wide, narrow]
+    }
+
+
+def test_variants_with_none_widest_still_block():
+    b = load_bundle(FIXTURE)
+    site, hkey, wide, narrow = _variant_site(
+        b,
+        (
+            _schema(one=_field(), two=_field(deprecated=True)),
+            _schema(one=_field(deprecated=True), two=_field()),
+        ),
+    )
+    report = run_preflight(site, b, checks=[check_event_types])
+    (f,) = report.findings
+    assert f.level == BLOCKING and hkey not in report.event_types_map
+    assert report.event_type_variants == {}
+
+
+def test_a_point_variant_is_not_the_widest_when_another_takes_a_polygon():
+    from er_smart_sync.preflight import widest_variant
+
+    s = _schema(one=_field())
+    values = {"x_a_11111111": s, "x_b_22222222": s}
+    assert widest_variant(values, "x", {"x_b_22222222"}) == "x_b_22222222"
+    # the polygon variant hides a field the point one shows: neither takes all
+    hides = _schema(one=_field(deprecated=True))
+    assert (
+        widest_variant(
+            {"x_a_11111111": s, "x_b_22222222": hides}, "x", {"x_b_22222222"}
+        )
+        is None
+    )
+
+
+def test_recorded_polygons_go_to_the_polygon_variant():
+    b = load_bundle(FIXTURE)
+    same = _schema(species=_field("sp"))
+    site, hkey, wide, narrow = _variant_site(b, (same, same))
+    for e in site.event_types:
+        if e["value"] == narrow:
+            e["geometry_type"] = "Polygon"
+    report = run_preflight(site, b, checks=[check_event_types])
+    assert report.event_types_map[hkey] == narrow
+
+
+def test_the_variant_of_a_category_below_is_not_a_variant_of_its_parent():
+    from er_smart_sync.preflight import resolve_event_types
+
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    parent = observed[0]
+    below = f"smart-ca-import_{category_path(parent)}_bushmeat_ranger_form_0a1b2c3d"
+    ets = [{"value": below, "display": "Ranger form", "is_active": True}]
+    _, _, unmatched, variants = resolve_event_types(b, ets, None)
+    assert parent in unmatched and parent not in variants
+    # the same value is the parent's own when the form is named so
+    ets[0]["display"] = "Bushmeat: ranger form"
+    _, _, unmatched, variants = resolve_event_types(b, ets, None)
+    assert variants[parent] == [below]
+
+
+def test_a_variant_whose_display_was_renamed_is_not_chosen():
+    b = load_bundle(FIXTURE)
+    same = _schema(species=_field("sp"))
+    site, hkey, wide, narrow = _variant_site(b, (same, same))
+    site.event_types[-1]["display"] = "Renamed on the site"
+    report = run_preflight(site, b, checks=[check_event_types])
+    (f,) = report.findings
+    assert f.level == BLOCKING and hkey not in report.event_types_map
+
+
+def test_the_form_named_as_the_category_wins_when_a_form_holds_its_name():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    path = category_path(observed[0])
+    last = path.rsplit("_", 1)[-1]
+    head = f"smart-ca-import_{path}"
+    other, named = f"{head}_a_{path}_11111111", f"{head}_{last}_22222222"
+    ets = [
+        {"value": f"smart-ca-import_{category_path(h)}", "is_active": True}
+        for h in observed[1:]
+    ] + [
+        {"value": other, "display": f"A {path}", "is_active": True},
+        {"value": named, "display": last, "is_active": True},
+    ]
+    site = SiteFake(b, event_types=ets)
+    same = _schema(one=_field())
+    site.event_type_schemas = {other: same, named: same}
+    report = run_preflight(site, b, checks=[check_event_types])
+    assert report.event_types_map[observed[0]] == named

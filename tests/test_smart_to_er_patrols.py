@@ -157,12 +157,27 @@ def test_events_are_reported_by_the_observer_else_the_leg_fallback():
     assert leg_fallback_subject(leg, r) == r.subjects[leader]
     # the fixture's observations name no observer: the leg's leader reports them
     plan = build_waypoint(b, w, "seg", NS, r, None, leg_fallback_subject(leg, r))
-    assert all(ev["reported_by"] == {"id": r.subjects[leader], "content_type": "observations.subject"} for ev in plan.events)
+    assert all(
+        ev["reported_by"]
+        == {"id": r.subjects[leader], "content_type": "observations.subject"}
+        for ev in plan.events
+    )
     if plan.parent:
         assert plan.parent["reported_by"] == plan.events[0]["reported_by"]
     # an observer with a subject reports their own observation
     other = next(m["employee_uuid"] for m in leg["members"] if not m["leader"])
-    w2 = {**w, "observation_groups": [{**g, "observations": [{**o, "employee_uuid": other} for o in g["observations"]]} for g in w["observation_groups"]]}
+    w2 = {
+        **w,
+        "observation_groups": [
+            {
+                **g,
+                "observations": [
+                    {**o, "employee_uuid": other} for o in g["observations"]
+                ],
+            }
+            for g in w["observation_groups"]
+        ],
+    }
     plan2 = build_waypoint(b, w2, "seg", NS, r, None, leg_fallback_subject(leg, r))
     assert all(ev["reported_by"]["id"] == r.subjects[other] for ev in plan2.events)
     # nobody to name: the field is left out
@@ -171,7 +186,16 @@ def test_events_are_reported_by_the_observer_else_the_leg_fallback():
     # a leg whose leader has no subject falls back to a member who has one
     r2 = _ev_resolver(b)
     r2.subjects = {k: v for k, v in r2.subjects.items() if k != leader}
-    assert leg_fallback_subject(leg, r2) == r2.subjects[next(m["employee_uuid"] for m in leg["members"] if m["employee_uuid"] in r2.subjects)]
+    assert (
+        leg_fallback_subject(leg, r2)
+        == r2.subjects[
+            next(
+                m["employee_uuid"]
+                for m in leg["members"]
+                if m["employee_uuid"] in r2.subjects
+            )
+        ]
+    )
 
 
 def test_multi_observation_waypoint_becomes_a_collection():
@@ -387,7 +411,10 @@ def test_leg_locations_are_the_earliest_and_latest_track_points():
                 "parts": [
                     {
                         "coordinates": [[11.5, -0.5], [11.6, -0.6]],
-                        "times": ["2020-01-01T09:00:00+01:00", "2020-01-01T09:30:00+01:00"],
+                        "times": [
+                            "2020-01-01T09:00:00+01:00",
+                            "2020-01-01T09:30:00+01:00",
+                        ],
                     }
                 ],
             },
@@ -396,7 +423,10 @@ def test_leg_locations_are_the_earliest_and_latest_track_points():
                 "parts": [
                     {
                         "coordinates": [[11.1, -0.1], [11.2, -0.2]],
-                        "times": ["2020-01-01T08:05:00+01:00", "2020-01-01T08:20:00+01:00"],
+                        "times": [
+                            "2020-01-01T08:05:00+01:00",
+                            "2020-01-01T08:20:00+01:00",
+                        ],
                     }
                 ],
             },
@@ -410,7 +440,12 @@ def test_leg_locations_are_the_earliest_and_latest_track_points():
 
 def test_leg_locations_of_an_untimed_track_follow_its_points():
     lt, by_day = _one_day_leg(
-        [{"uuid": "t", "parts": [{"coordinates": [[11.1, -0.1], [11.2, -0.2], [11.3, -0.3]]}]}]
+        [
+            {
+                "uuid": "t",
+                "parts": [{"coordinates": [[11.1, -0.1], [11.2, -0.2], [11.3, -0.3]]}],
+            }
+        ]
     )
     assert leg_locations(lt, by_day) == (
         {"latitude": -0.1, "longitude": 11.1},
@@ -435,13 +470,17 @@ def test_patrol_legs_carry_the_ends_of_their_track():
     for patrol in b.patrols:
         by_day = tracks_by_day(b.tracks.for_patrol(patrol["uuid"]))
         plan = build_patrol(b, patrol, NS, _resolver(b), TZ, by_day, "t")
-        for leg, seg in zip(patrol["legs"], plan.patrol["patrol_segments"], strict=True):
+        for leg, seg in zip(
+            patrol["legs"], plan.patrol["patrol_segments"], strict=True
+        ):
             start, end = leg_locations(plan.leg_times[leg["uuid"]], by_day)
             assert seg.get("start_location") == start and seg.get("end_location") == end
     # the demo's first leg: three days of track, its first point and its last
     patrol = b.patrols[0]
     by_day = tracks_by_day(b.tracks.for_patrol(patrol["uuid"]))
-    seg = build_patrol(b, patrol, NS, _resolver(b), TZ, by_day, "t").patrol["patrol_segments"][0]
+    seg = build_patrol(b, patrol, NS, _resolver(b), TZ, by_day, "t").patrol[
+        "patrol_segments"
+    ][0]
     assert seg["start_location"] == {"latitude": -0.1806, "longitude": 11.2626}
     assert seg["end_location"] == {"latitude": -0.2283, "longitude": 11.2774}
 
@@ -449,7 +488,13 @@ def test_patrol_legs_carry_the_ends_of_their_track():
 # ── POLYGON attributes ────────────────────────────────────────────
 
 SQUARE = [[11.0, -0.2], [11.001, -0.2], [11.001, -0.199], [11.0, -0.199], [11.0, -0.2]]
-SQUARE_2 = [[11.01, -0.2], [11.011, -0.2], [11.011, -0.199], [11.01, -0.199], [11.01, -0.2]]
+SQUARE_2 = [
+    [11.01, -0.2],
+    [11.011, -0.2],
+    [11.011, -0.199],
+    [11.01, -0.199],
+    [11.01, -0.2],
+]
 HOLE = [[11.0002, -0.1998], [11.0004, -0.1998], [11.0004, -0.1996], [11.0002, -0.1998]]
 
 
@@ -511,7 +556,10 @@ def test_a_polygon_event_sends_its_polygon_as_the_geometry():
     b = load_bundle(FIXTURE)
     w = _single(b)
     wp = _with_polygon(
-        w, {"type": "Polygon", "coordinates": [SQUARE, HOLE]}, area=12345.6, perimeter=444.4
+        w,
+        {"type": "Polygon", "coordinates": [SQUARE, HOLE]},
+        area=12345.6,
+        perimeter=444.4,
     )
     (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
     assert "location" not in ev  # das refuses it on a polygon event type
@@ -557,7 +605,8 @@ def test_a_multipolygon_is_a_feature_per_polygon():
     assert all(f["type"] == "Feature" for f in ev["geometry"]["features"])
     # SMART's figures are of the whole shape: each part says how many there are
     assert all(
-        f["properties"] == {"smart_synthetic": False, "smart_area": 2.0, "smart_parts": 2}
+        f["properties"]
+        == {"smart_synthetic": False, "smart_area": 2.0, "smart_parts": 2}
         for f in ev["geometry"]["features"]
     )
     # a multipolygon of one polygon is a plain feature
@@ -636,16 +685,22 @@ def test_a_point_event_type_keeps_the_location_and_counts_the_polygon_left_out()
     wp = _with_polygon(w, {"type": "Polygon", "coordinates": [SQUARE]})
     plan = build_waypoint(b, wp, "seg", NS, _ev_resolver(b), None)
     (ev,) = plan.events
-    assert ev["location"] == {"latitude": w["location"][1], "longitude": w["location"][0]}
+    assert ev["location"] == {
+        "latitude": w["location"][1],
+        "longitude": w["location"][0],
+    }
     assert "geometry" not in ev and "boundary" not in ev["event_details"]
     assert "synthetic_geometry" not in ev["event_details"]["smart_"]
     assert "waypoint_location" not in ev["event_details"]["smart_"]
     assert plan.polygons_dropped == [obs["uuid"]]
     # no polygon recorded: nothing was left out
     assert build_waypoint(b, w, "seg", NS, _ev_resolver(b), None).polygons_dropped == []
-    assert build_waypoint(
-        b, _with_polygon(w, None), "seg", NS, _ev_resolver(b), None
-    ).polygons_dropped == []
+    assert (
+        build_waypoint(
+            b, _with_polygon(w, None), "seg", NS, _ev_resolver(b), None
+        ).polygons_dropped
+        == []
+    )
 
 
 def test_the_collection_of_polygon_events_keeps_the_waypoint_location():
@@ -719,7 +774,10 @@ def test_a_ring_with_too_few_distinct_points_is_not_a_polygon():
 def test_a_ring_that_is_not_closed_is_closed():
     b = load_bundle(FIXTURE)
     w = _single(b)
-    for value in (_multi(SQUARE[:-1]), {"type": "Polygon", "coordinates": [SQUARE[:-1]]}):
+    for value in (
+        _multi(SQUARE[:-1]),
+        {"type": "Polygon", "coordinates": [SQUARE[:-1]]},
+    ):
         wp = _with_polygon(w, value)
         (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
         assert ev["geometry"]["properties"] == {"smart_synthetic": False}
@@ -730,7 +788,9 @@ def test_a_ring_that_is_not_closed_is_closed():
     (ev,) = build_waypoint(b, wp, "seg", NS, _polygon_resolver(b, w), None).events
     assert ev["geometry"]["geometry"]["coordinates"] == [[a, c, d, a]]
     # the bundle's own value is not changed
-    assert wp["observation_groups"][0]["observations"][0]["attributes"][-1]["value"] == _multi([a, c, d])
+    assert wp["observation_groups"][0]["observations"][0]["attributes"][-1][
+        "value"
+    ] == _multi([a, c, d])
 
 
 def test_a_multipolygon_keeps_its_polygons_that_can_be_drawn():
@@ -744,3 +804,26 @@ def test_a_multipolygon_keeps_its_polygons_that_can_be_drawn():
     assert ev["geometry"]["type"] == "Feature"
     assert ev["geometry"]["geometry"]["coordinates"] == [SQUARE]
     assert ev["geometry"]["properties"] == {"smart_synthetic": False}
+
+
+# ── an event type chosen among a category's variants ──────────────
+
+
+def test_an_event_of_a_type_chosen_among_variants_says_so():
+    b = load_bundle(FIXTURE)
+    resolver = _ev_resolver(b)
+    hkeys = sorted(resolver.event_types)
+    resolver.event_types = {h: f"type_{i}" for i, h in enumerate(hkeys)}
+    resolver.event_type_variants = {hkeys[0]: ["type_0", "type_other"]}
+    plans = [build_waypoint(b, w, "seg", NS, resolver, None) for w in _wps(b)]
+    events = [e for plan in plans if plan for e in plan.events]
+    marked = [
+        e for e in events if "event_type_chosen_from" in e["event_details"]["smart_"]
+    ]
+    assert marked and {e["event_type"] for e in marked} == {"type_0"}
+    assert all(
+        e["event_details"]["smart_"]["event_type_chosen_from"]
+        == ["type_0", "type_other"]
+        for e in marked
+    )
+    assert all(e in marked for e in events if e["event_type"] == "type_0")

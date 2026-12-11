@@ -8,6 +8,7 @@ spec says so, and surfaces 403 as `ERForbidden` for the checklist.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 
@@ -196,6 +197,28 @@ class ERPatrolAPI:
         )
         return list(types or [])
 
+    def event_type_schema(self, value: str, version: str = "v2") -> dict | None:
+        """The JSON schema of one event type on the site, or None when it has
+        none to read. Only v2 serves the schema with the event type, and das
+        serves it as a JSON string that holds `json` and `ui`."""
+        if version != "v2":
+            return None
+        doc = self._read(
+            self.er.get_event_type,
+            event_type_name=value,
+            version=version,
+            include_schema=True,
+        )
+        doc = doc.get("data", doc) if isinstance(doc, dict) else {}
+        schema = doc.get("schema")
+        if isinstance(schema, str):
+            try:
+                schema = json.loads(schema)
+            except ValueError:
+                return None
+        schema = schema.get("json") if isinstance(schema, dict) else None
+        return schema if isinstance(schema, dict) else None
+
     def get_patrol(self, patrol_id: str) -> dict | None:
         return self._get_or_none(f"{PATROLS_PATH}/{patrol_id}")
 
@@ -312,7 +335,9 @@ class ERPatrolAPI:
         )
 
     def patch_event(self, event_id: str, payload: dict) -> dict:
-        return self._write(self.er._patch, path=f"activity/event/{event_id}", payload=payload)
+        return self._write(
+            self.er._patch, path=f"activity/event/{event_id}", payload=payload
+        )
 
     def create_event(self, payload: dict) -> dict:
         # never send end_time on a POST: das reads self.instance there and 500s
