@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import pathlib
@@ -38,6 +39,11 @@ from .smart_to_er_v2 import ERV2EventType, build_event_types_v2
 from .utils import describe_unresolved_language, unicode_to_ascii
 
 logger = logging.getLogger(__name__)
+
+# das: EventCategory.value is 67 characters; PermissionSet.name is 80, and the
+# longest name das derives from a category's display adds 34 to it.
+EVENT_CATEGORY_VALUE_MAX = 67
+EVENT_CATEGORY_DISPLAY_MAX = 80 - len("View  Event Geographic Permissions")
 
 
 # Exceptions that should never be retried — they reflect permanent client errors.
@@ -599,9 +605,8 @@ class ERSmartSynchronizer:
                 event_category_value = shared
         self.datamodel_stats["event_category"] = event_category_value
 
-        cm_name = getattr(cm, "_name", None) if cm else None
-        event_category_display = (
-            f"{ca_identifier} {cm_name}" if cm_name else ca_identifier
+        event_category_display = self.event_category_display(
+            ca_identifier, getattr(cm, "_name", None) if cm else None
         )
         event_category = next(
             (
@@ -993,7 +998,29 @@ class ERSmartSynchronizer:
         if cm_label:
             calculated_value += "_" + cm_label.translate(translation).lower()
 
-        return unicode_to_ascii(calculated_value)
+        value = unicode_to_ascii(calculated_value)
+        if len(value) > EVENT_CATEGORY_VALUE_MAX:
+            # das stores 67 characters and answers 500 to more
+            digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
+            value = f"{value[: EVENT_CATEGORY_VALUE_MAX - 9]}_{digest}"
+        return value
+
+    @staticmethod
+    def event_category_display(ca_identifier: str, cm_name: str | None = None) -> str:
+        """The event category's name on the site: the identifier, then the
+        configurable model's name.
+
+        das names two permission sets after a new category, the longer one
+        "View <display> Event Geographic Permissions", and a permission set's
+        name holds 80 characters: das answers 500 to a longer one. So a
+        display of more than 46 characters is cut, and ends with four hex
+        digits of the whole name so that two long names stay apart."""
+        display = f"{ca_identifier} {cm_name}" if cm_name else ca_identifier
+        if len(display) <= EVENT_CATEGORY_DISPLAY_MAX:
+            return display
+        digest = hashlib.sha256(display.encode("utf-8")).hexdigest()[:4]
+        kept = display[: EVENT_CATEGORY_DISPLAY_MAX - 6].rstrip()
+        return f"{kept}… {digest}"
 
     @staticmethod
     def get_identifier_from_ca_label(ca_label: str | None = "") -> str:
