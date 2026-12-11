@@ -1492,6 +1492,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#importing-history-into-split-variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Importing history into split variants
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#related" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1682,6 +1693,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#importing-history-into-split-variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Importing history into split variants
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#related" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1839,6 +1861,49 @@ on the EarthRanger side.</p>
 </tr>
 </tbody>
 </table>
+<h2 id="importing-history-into-split-variants">Importing history into split variants<a class="headerlink" href="#importing-history-into-split-variants" title="Permanent link">&para;</a></h2>
+<p>A SMART observation records its category. It does not record which form of
+the configurable model it was made on. So for a category with several
+variants, <code>import-patrols</code> has several event types to choose from and no
+plain one.</p>
+<p><code>patrol-preflight</code> reads the variants' schemas from the site and looks for
+the <strong>widest</strong> variant:</p>
+<ol>
+<li>The variants are <strong>comparable</strong> when every field that two of them share
+   holds the same thing in both: the same type and the same choice list. A
+   field's title, its description, the order of the fields and the layout are
+   not compared.</li>
+<li>A variant is the <strong>widest</strong> when it has every field that any variant has,
+   and shows (does not mark <code>deprecated</code>) every field that any variant shows.
+   A polygon is the event's geometry and not a field. So when any variant is
+   a polygon event type, the widest must be one too: a point event type
+   cannot take a recorded polygon.</li>
+<li>When the variants are comparable and one is the widest, all of the
+   category's observations are imported as events of that type. No value is
+   hidden. Preflight reports it as a warning.</li>
+<li>When several are equally wide, the one whose form is named as the
+   category is taken (<code>…_injuredanimal_injured_animal_…</code> for the category
+   <code>injuredanimal</code>), else the first by value.</li>
+</ol>
+<p>Each such event lists the types it was chosen from in its details, under
+<code>smart_.event_type_chosen_from</code>, so the events can be found later.</p>
+<p>When no variant is the widest, the finding is blocking as before: a field is
+on one form and not on another, a shared field holds other choices, each
+form hides a field that another shows, or the form with every field is a
+point type and another form is a polygon type.</p>
+<p>Preflight tells a category's variants by the event type's display, which is
+the form's name. A value such as <code>…_animals_bushmeat_ranger_form_0a1b2c3d</code> is
+the form "Bushmeat ranger form" of <code>animals</code>, or the form "Ranger form" of
+<code>animals.bushmeat</code>; the display says which. A variant of a category below is
+not counted for its parent. When a variant's display was changed on the site
+and no longer matches its value, preflight does not choose, and the finding
+is blocking. A category with a single variant has
+nothing to compare, and that variant is taken.</p>
+<p>For example, a model has the category "Injured animal" on two forms, "Injured
+animal" and "Sick animal". Both have the same nine fields with the same
+choices. The "Sick animal" form hides the two fields about the injury. The
+"Injured animal" form is the widest, and every observation of the category is
+imported as an "Injured animal" event.</p>
 <h2 id="related">Related<a class="headerlink" href="#related" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../choices/">Concept: Choices</a> — discriminator ChoiceSet upsert behaviour</li>
