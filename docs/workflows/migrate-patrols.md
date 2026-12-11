@@ -46,6 +46,12 @@ A category with a `POLYGON` attribute becomes a polygon event type, and its
 observations that have only a point get a small marked triangle. See
 [Polygon attributes](../concepts/polygon-attributes.md).
 
+A category that a configurable model has on several forms has one event type
+per form. Its observations are imported to the widest form, when there is
+one, and preflight says so in a warning. When there is none the finding is
+blocking. See
+[CM variant groups](../concepts/cm-variants.md#importing-history-into-split-variants).
+
 Quirks of the SMART data that matter here (zone-less times, placeholder
 dates, retired staff) are written up in smart-able's `quirks.html`,
 published with every browser it builds.
