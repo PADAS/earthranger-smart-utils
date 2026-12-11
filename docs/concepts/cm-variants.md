@@ -93,6 +93,9 @@ the **widest** variant:
    not compared.
 2. A variant is the **widest** when it has every field that any variant has,
    and shows (does not mark `deprecated`) every field that any variant shows.
+   A polygon is the event's geometry and not a field. So when any variant is
+   a polygon event type, the widest must be one too: a point event type
+   cannot take a recorded polygon.
 3. When the variants are comparable and one is the widest, all of the
    category's observations are imported as events of that type. No value is
    hidden. Preflight reports it as a warning.
@@ -104,8 +107,17 @@ Each such event lists the types it was chosen from in its details, under
 `smart_.event_type_chosen_from`, so the events can be found later.
 
 When no variant is the widest, the finding is blocking as before: a field is
-on one form and not on another, a shared field holds other choices, or each
-form hides a field that another shows. A category with a single variant has
+on one form and not on another, a shared field holds other choices, each
+form hides a field that another shows, or the form with every field is a
+point type and another form is a polygon type.
+
+Preflight tells a category's variants by the event type's display, which is
+the form's name. A value such as `…_animals_bushmeat_ranger_form_0a1b2c3d` is
+the form "Bushmeat ranger form" of `animals`, or the form "Ranger form" of
+`animals.bushmeat`; the display says which. A variant of a category below is
+not counted for its parent. When a variant's display was changed on the site
+and no longer matches its value, preflight does not choose, and the finding
+is blocking. A category with a single variant has
 nothing to compare, and that variant is taken.
 
 For example, a model has the category "Injured animal" on two forms, "Injured

@@ -11,7 +11,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .bundle import Bundle
-from .choices import _fetch_existing
+from .choices import _fetch_existing, sanitize_choice_value
 from .smart_to_er_patrol_schema import (
     CHOICE_FIELD_CLASS,
     CHOICE_FIELD_MANDATE,
@@ -771,8 +771,6 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # The prefixes the data model sync writes: smart-ca-import (--from-file) or the
 # CA uuid (Connect), optionally followed by a configurable model uuid.
 _KNOWN_PREFIX = rf"(?:smart-ca-import|{_UUID})(?:_{_UUID})?"
-# A configurable model in split mode appends _<display slug>_<8 hex> per variant.
-_VARIANT_TAIL = r"_.+_[0-9a-f]{8}"
 
 
 def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
@@ -797,12 +795,12 @@ def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
         for e in event_types
         if e.get("value") and not e.get("is_active", True)
     ]
+    displays = _displays(event_types)
     head = re.escape(prefix.lower()) if prefix else _KNOWN_PREFIX
     chosen, ambiguous, unmatched, variants = {}, {}, [], {}
     for hkey in sorted(_observed_categories(bundle)):
         path = re.escape(category_path(hkey))
         exact = re.compile(rf"^{head}_{path}$")
-        variant = re.compile(rf"^{head}_{path}{_VARIANT_TAIL}$")
         candidates = sorted(v for v in active if exact.match(v)) or sorted(
             v for v in inactive if exact.match(v)
         )
@@ -811,12 +809,51 @@ def resolve_event_types(bundle: Bundle, event_types: list, prefix: str | None):
         elif candidates:
             ambiguous[hkey] = candidates
         else:
-            split = sorted(v for v in active if variant.match(v))
+            # a variant of a category below this one has the same shape: left out
+            split = sorted(
+                v
+                for v in active
+                if variant_head(hkey, v, displays.get(v), prefix) is not _BELOW
+            )
             if split:
                 variants[hkey] = split
             else:
                 unmatched.append(hkey)
     return chosen, ambiguous, unmatched, variants
+
+
+def _displays(event_types: list) -> dict:
+    return {e["value"].lower(): e.get("display") for e in event_types if e.get("value")}
+
+
+_BELOW = object()
+
+
+def variant_head(hkey: str, value: str, display, prefix: str | None):
+    """What a variant event type's value begins with, up to the form's name
+    (<prefix>_<category path>), when the value is a variant of this category.
+
+    A value reads <prefix>_<category path>_<form slug>_<8 hex>, and both the
+    path and the slug hold underscores, so the value alone does not say where
+    one ends: animals_bushmeat_ranger_form is the form "Bushmeat ranger form"
+    of animals, or the form "Ranger form" of animals.bushmeat. The event
+    type's display is the form's name, and settles it.
+
+    Returns the head when the display confirms the value is this category's;
+    _BELOW when the value is not a variant of it, or is one of a category
+    below it; None when the display does not say (it was renamed on the site).
+    """
+    head = re.escape(prefix.lower()) if prefix else _KNOWN_PREFIX
+    path = re.escape(category_path(hkey))
+    m = re.match(rf"^({head}_{path})_(.+)_[0-9a-f]{{8}}$", value.lower())
+    if not m:
+        return _BELOW
+    slug = sanitize_choice_value(display) if isinstance(display, str) else ""
+    if m.group(2) == slug:
+        return m.group(1)
+    if slug and m.group(2).endswith("_" + slug):
+        return _BELOW
+    return None
 
 
 # What of a field's definition says what an event may hold in it. Its title
@@ -847,18 +884,22 @@ def _shown(fields: dict) -> set:
     }
 
 
-def widest_variant(schemas: dict, head: str) -> str | None:
+def widest_variant(schemas: dict, head: str, polygon=frozenset()) -> str | None:
     """Of a category's variant event types, the one that can take any of the
     category's observations with every value shown, or None when there is
     none. `schemas` is {event type value: its JSON schema}; `head` is what the
-    values begin with, up to the form's name (<prefix>_<category path>).
+    values begin with, up to the form's name (<prefix>_<category path>);
+    `polygon` holds the values that are polygon event types.
 
     SMART does not record which form an observation was made on. The variants
     are comparable when each field two of them share holds the same thing in
     both: the same type and the same choice list. Among comparable variants
     the widest has every field any of them has, and shows every field any of
-    them shows. When several are equally wide, the one whose form is named as
-    the category is taken, else the first by value."""
+    them shows. A polygon is not a field of the schema: it is the event's
+    geometry, and only a polygon event type takes one. So when any variant is
+    a polygon type, the widest is one too. When several are equally wide, the
+    one whose form is named as the category is taken, else the first by
+    value."""
     fields = {v: _fields(s) for v, s in schemas.items()}
     if not fields or any(f is None for f in fields.values()):
         return None
@@ -869,7 +910,11 @@ def widest_variant(schemas: dict, head: str) -> str | None:
                 return None  # not comparable
     shown = set().union(*[_shown(f) for f in fields.values()])
     widest = sorted(
-        v for v, f in fields.items() if set(f) == set(held) and _shown(f) >= shown
+        v
+        for v, f in fields.items()
+        if set(f) == set(held)
+        and _shown(f) >= shown
+        and (v in polygon or not polygon & set(fields))
     )
     if not widest:
         return None
@@ -915,8 +960,20 @@ def check_event_types(ctx: PreflightContext) -> list:
     ctx.cache["event_types_map"] = chosen
     # A category with only variant event types (one per form of a configurable
     # model): its observations go to the widest variant, when there is one
+    polygon_values = {
+        e["value"].lower()
+        for e in ets
+        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
+    }
+    displays = _displays(ets)
     widened: dict = {}
     for hkey, values in sorted(variants.items()):
+        heads = {
+            variant_head(hkey, v, displays.get(v), ctx.event_type_prefix)
+            for v in values
+        }
+        if len(heads) != 1 or None in heads:
+            continue  # a display does not confirm the form: not ours to choose
         schemas = {
             v: ctx.once(
                 f"event_type_schema:{v}",
@@ -924,20 +981,12 @@ def check_event_types(ctx: PreflightContext) -> list:
             )
             for v in values
         }
-        head = values[0][
-            : values[0].lower().rindex(category_path(hkey))
-        ] + category_path(hkey)
-        target = widest_variant(schemas, head)
+        target = widest_variant(schemas, heads.pop(), polygon_values)
         if target:
             chosen[hkey] = target
             widened[hkey] = list(values)
     variants = {h: v for h, v in variants.items() if h not in widened}
     ctx.cache["event_type_variants"] = widened
-    polygon_values = {
-        e["value"].lower()
-        for e in ets
-        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
-    }
     polygon_types = {v for v in chosen.values() if v.lower() in polygon_values}
     ctx.cache["polygon_event_types"] = polygon_types
     used = _observed_categories(ctx.bundle)

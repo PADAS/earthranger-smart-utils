@@ -1016,9 +1016,12 @@ def _variant_site(b, schemas_of):
     ]
     head = f"smart-ca-import_{CM_UUID}_{category_path(observed[0])}"
     wide, narrow = f"{head}_injured_animal_0a1b2c3d", f"{head}_sick_animal_4e5f6a7b"
-    ets += [{"value": wide, "is_active": True}, {"value": narrow, "is_active": True}]
+    ets += [
+        {"value": wide, "display": "Injured Animal", "is_active": True},
+        {"value": narrow, "display": "Sick Animal", "is_active": True},
+    ]
     site = SiteFake(b, event_types=ets)
-    site.event_type_schemas = dict(zip((wide, narrow), schemas_of))
+    site.event_type_schemas = dict(zip((wide, narrow), schemas_of, strict=True))
     return site, observed[0], wide, narrow
 
 
@@ -1055,3 +1058,77 @@ def test_variants_with_none_widest_still_block():
     (f,) = report.findings
     assert f.level == BLOCKING and hkey not in report.event_types_map
     assert report.event_type_variants == {}
+
+
+def test_a_point_variant_is_not_the_widest_when_another_takes_a_polygon():
+    from er_smart_sync.preflight import widest_variant
+
+    s = _schema(one=_field())
+    values = {"x_a_11111111": s, "x_b_22222222": s}
+    assert widest_variant(values, "x", {"x_b_22222222"}) == "x_b_22222222"
+    # the polygon variant hides a field the point one shows: neither takes all
+    hides = _schema(one=_field(deprecated=True))
+    assert (
+        widest_variant(
+            {"x_a_11111111": s, "x_b_22222222": hides}, "x", {"x_b_22222222"}
+        )
+        is None
+    )
+
+
+def test_recorded_polygons_go_to_the_polygon_variant():
+    b = load_bundle(FIXTURE)
+    same = _schema(species=_field("sp"))
+    site, hkey, wide, narrow = _variant_site(b, (same, same))
+    for e in site.event_types:
+        if e["value"] == narrow:
+            e["geometry_type"] = "Polygon"
+    report = run_preflight(site, b, checks=[check_event_types])
+    assert report.event_types_map[hkey] == narrow
+
+
+def test_the_variant_of_a_category_below_is_not_a_variant_of_its_parent():
+    from er_smart_sync.preflight import resolve_event_types
+
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    parent = observed[0]
+    below = f"smart-ca-import_{category_path(parent)}_bushmeat_ranger_form_0a1b2c3d"
+    ets = [{"value": below, "display": "Ranger form", "is_active": True}]
+    _, _, unmatched, variants = resolve_event_types(b, ets, None)
+    assert parent in unmatched and parent not in variants
+    # the same value is the parent's own when the form is named so
+    ets[0]["display"] = "Bushmeat: ranger form"
+    _, _, unmatched, variants = resolve_event_types(b, ets, None)
+    assert variants[parent] == [below]
+
+
+def test_a_variant_whose_display_was_renamed_is_not_chosen():
+    b = load_bundle(FIXTURE)
+    same = _schema(species=_field("sp"))
+    site, hkey, wide, narrow = _variant_site(b, (same, same))
+    site.event_types[-1]["display"] = "Renamed on the site"
+    report = run_preflight(site, b, checks=[check_event_types])
+    (f,) = report.findings
+    assert f.level == BLOCKING and hkey not in report.event_types_map
+
+
+def test_the_form_named_as_the_category_wins_when_a_form_holds_its_name():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    path = category_path(observed[0])
+    last = path.rsplit("_", 1)[-1]
+    head = f"smart-ca-import_{path}"
+    other, named = f"{head}_a_{path}_11111111", f"{head}_{last}_22222222"
+    ets = [
+        {"value": f"smart-ca-import_{category_path(h)}", "is_active": True}
+        for h in observed[1:]
+    ] + [
+        {"value": other, "display": f"A {path}", "is_active": True},
+        {"value": named, "display": last, "is_active": True},
+    ]
+    site = SiteFake(b, event_types=ets)
+    same = _schema(one=_field())
+    site.event_type_schemas = {other: same, named: same}
+    report = run_preflight(site, b, checks=[check_event_types])
+    assert report.event_types_map[observed[0]] == named
