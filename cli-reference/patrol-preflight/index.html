@@ -1782,7 +1782,7 @@ Every finding comes with the exact fix.</p>
 </tr>
 <tr>
 <td><code>--json</code></td>
-<td>print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, and <code>event_types_map</code>, the event type each observed category resolves to</td>
+<td>print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, <code>event_types_map</code>, the event type each observed category resolves to, and <code>event_type_variants</code>, the variant event types a category's type was chosen from</td>
 </tr>
 </tbody>
 </table>
@@ -1954,10 +1954,28 @@ causes:</p>
   types of categories they have permission for.</li>
 </ul>
 <p>A configurable model pushed in split mode (the default) creates one event
-type per form variant: <code>&lt;prefix&gt;_&lt;category path&gt;_&lt;form name&gt;_&lt;8 hex&gt;</code>. A
-category present only that way gets its own blocking finding, because
-<code>import-patrols</code> cannot yet tell which variant an observation belongs to.
-A consolidated push (<code>--cm-variant-mode consolidate</code>) is no fix either: it stores the fields under <code>section_N_&lt;key&gt;</code> names, and the import writes the attribute keys. These patrols cannot be imported yet; <code>import-patrols --allow-blocking</code> imports the others.</p>
+type per form variant: <code>&lt;prefix&gt;_&lt;category path&gt;_&lt;form name&gt;_&lt;8 hex&gt;</code>. SMART
+does not record which form an observation was made on, so for a category
+present only that way preflight reads the variants' schemas from the site
+and looks for the widest variant:</p>
+<ul>
+<li>When every field the variants share has the same type and choice list, and
+  one variant has every field and shows every field that any of them shows,
+  the category's observations go to that event type. The finding is a
+  <strong>warning</strong> that lists the category, the type chosen and the types it was
+  chosen from. <code>import-patrols</code> writes those types into each such event's
+  details, under <code>smart_.event_type_chosen_from</code>.</li>
+<li>When any variant is a polygon event type, the widest must be one too.</li>
+<li>When no variant is the widest, the finding is <strong>blocking</strong>. So it is when a
+  variant's display on the site no longer matches its value, because the
+  display is how preflight tells whose variant it is. <code>import-patrols
+  --allow-blocking</code> imports the other patrols.</li>
+</ul>
+<p>The rule is in
+<a href="../../concepts/cm-variants/#importing-history-into-split-variants">CM variant groups</a>.
+A consolidated push (<code>--cm-variant-mode consolidate</code>) is no fix for a
+blocked category: it stores the fields under <code>section_N_&lt;key&gt;</code> names, and
+the import writes the attribute keys.</p>
 
 
 

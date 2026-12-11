@@ -1862,7 +1862,7 @@ it writes nothing new.</p>
 <p><strong>Events.</strong>
 - Each observation becomes an event of the type the data model sync created for its category, at the waypoint's time and place.
 - Its attribute values are stored the way that sync defined them.
-- <code>event_details.smart_</code> records the waypoint, observation and group uuids.
+- <code>event_details.smart_</code> records the waypoint, observation and group uuids. For a category whose event type was chosen among the variants of a configurable model, it also lists them in <code>event_type_chosen_from</code> (see <a href="../../concepts/cm-variants/#importing-history-into-split-variants">CM variant groups</a>).
 - A waypoint with several observations becomes an incident collection that holds them. Only ER's stock <code>incident_collection</code> type is used, found in either the v1 or the v2 list. Without it, the events import ungrouped, and preflight's <code>collection_type</code> warning says so. No other collection type on the site is borrowed.
 - A waypoint's attachments are posted to its first event.</p>
 <p><strong>Tracks.</strong>
