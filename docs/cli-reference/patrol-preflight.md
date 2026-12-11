@@ -19,7 +19,7 @@ er-smart-sync patrol-preflight --bundle work/export/050500/bundle \
 | `--timezone NAME` | the zone you know the site uses; a mismatch with the bundle is blocking |
 | `--event-type-prefix PREFIX` | which data model push to import against when several match (see Event types) |
 | `--event-type-version v1\|v2` | event type API version (default `earthranger.event_type_version`, v2) |
-| `--json` | print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, and `event_types_map`, the event type each observed category resolves to |
+| `--json` | print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, `event_types_map`, the event type each observed category resolves to, and `event_type_variants`, the variant event types a category's type was chosen from |
 
 Exit status: **0** no blocking findings (warnings allowed), **2** blocking
 findings, **1** an error before the checks could run (an invalid bundle,
@@ -112,7 +112,25 @@ causes:
   types of categories they have permission for.
 
 A configurable model pushed in split mode (the default) creates one event
-type per form variant: `<prefix>_<category path>_<form name>_<8 hex>`. A
-category present only that way gets its own blocking finding, because
-`import-patrols` cannot yet tell which variant an observation belongs to.
-A consolidated push (`--cm-variant-mode consolidate`) is no fix either: it stores the fields under `section_N_<key>` names, and the import writes the attribute keys. These patrols cannot be imported yet; `import-patrols --allow-blocking` imports the others.
+type per form variant: `<prefix>_<category path>_<form name>_<8 hex>`. SMART
+does not record which form an observation was made on, so for a category
+present only that way preflight reads the variants' schemas from the site
+and looks for the widest variant:
+
+- When every field the variants share has the same type and choice list, and
+  one variant has every field and shows every field that any of them shows,
+  the category's observations go to that event type. The finding is a
+  **warning** that lists the category, the type chosen and the types it was
+  chosen from. `import-patrols` writes those types into each such event's
+  details, under `smart_.event_type_chosen_from`.
+- When any variant is a polygon event type, the widest must be one too.
+- When no variant is the widest, the finding is **blocking**. So it is when a
+  variant's display on the site no longer matches its value, because the
+  display is how preflight tells whose variant it is. `import-patrols
+  --allow-blocking` imports the other patrols.
+
+The rule is in
+[CM variant groups](../concepts/cm-variants.md#importing-history-into-split-variants).
+A consolidated push (`--cm-variant-mode consolidate`) is no fix for a
+blocked category: it stores the fields under `section_N_<key>` names, and
+the import writes the attribute keys.
