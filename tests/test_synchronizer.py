@@ -89,7 +89,9 @@ class TestStaticHelpers:
         calc = ERSmartSynchronizer.calculate_event_category_value
         display = ERSmartSynchronizer.event_category_display
         ident, model = "smart-rangers-east_2024", "Rangers East_2024"
-        assert calc(ca_label=ident, cm_label=model) == "smart_rangers_east_2024"
+        # `_cm`: the identifier alone is the base data model's category
+        assert calc(ca_label=ident, cm_label=model) == "smart_rangers_east_2024_cm"
+        assert calc(ca_label=ident) == "smart_rangers_east_2024"
         assert display(ident, model) == "SMART Rangers East_2024"
         # as it was before
         assert (

@@ -609,7 +609,7 @@ _NAMED_ONCE_CM = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def _push_named_once(tmp_path, categories):
+def _push_named_once(tmp_path, categories, *more):
     (tmp_path / "dm.xml").write_text(_NAMED_ONCE_DM)
     (tmp_path / "cm.xml").write_text(_NAMED_ONCE_CM)
     mock_inner = MagicMock()
@@ -630,6 +630,7 @@ def _push_named_once(tmp_path, categories):
                 str(tmp_path / "cm.xml"),
                 "--ca-identifier",
                 "smart-rangers-east_2024",
+                *more,
             ],
         )
     if result.exit_code != 0 and result.exception:
@@ -641,9 +642,18 @@ def test_a_category_named_from_the_model_holds_the_name_once(tmp_path):
     site = _push_named_once(tmp_path, [])
     (call,) = site.post_event_category.call_args_list
     assert call.kwargs["data"] == {
-        "value": "smart_rangers_east_2024",
+        "value": "smart_rangers_east_2024_cm",
         "display": "SMART Rangers East_2024",
     }
+
+
+def test_the_models_category_is_not_the_base_data_models(tmp_path):
+    site = _push_named_once(tmp_path, [], "--include-base-datamodel")
+    posted = [c.kwargs["data"] for c in site.post_event_category.call_args_list]
+    assert posted == [
+        {"value": "smart_rangers_east_2024", "display": "smart-rangers-east_2024"},
+        {"value": "smart_rangers_east_2024_cm", "display": "SMART Rangers East_2024"},
+    ]
 
 
 def test_a_site_with_the_category_of_before_keeps_it(tmp_path):
@@ -653,7 +663,7 @@ def test_a_site_with_the_category_of_before_keeps_it(tmp_path):
     )
     site.post_event_category.assert_not_called()
     calls = str(site.mock_calls)
-    assert before in calls and "'smart_rangers_east_2024'" not in calls
+    assert before in calls and "smart_rangers_east_2024_cm" not in calls
 
 
 def test_include_base_datamodel_requires_cm_from_file():

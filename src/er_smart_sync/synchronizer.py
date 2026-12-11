@@ -1012,10 +1012,14 @@ class ERSmartSynchronizer:
     ) -> str:
         """The event category's value: the identifier, then the configurable
         model's name. When the identifier already ends with the model's name
-        (see `_before_model_name`), the name is not added a second time;
-        `doubled` gives the value as it was before that rule."""
+        (see `_before_model_name`), the name is not added a second time.
+        That alone would be the identifier, which is the value of the base
+        data model's category: the model's category then ends with `_cm`, so
+        that the two stay apart. `doubled` gives the value as it was before
+        that rule."""
         if not ca_label:
             raise ValueError("ca_label is required")
+        identifier = ca_label
         if cm_label and not doubled:
             head = _before_model_name(ca_label, cm_label)
             if head:
@@ -1050,6 +1054,10 @@ class ERSmartSynchronizer:
             calculated_value += "_" + cm_label.translate(translation).lower()
 
         value = unicode_to_ascii(calculated_value)
+        if cm_label and value == unicode_to_ascii(
+            identifier.translate(translation).lower()
+        ):
+            value += "_cm"
         if len(value) > EVENT_CATEGORY_VALUE_MAX:
             # das stores 67 characters and answers 500 to more
             digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
