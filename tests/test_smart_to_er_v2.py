@@ -274,7 +274,10 @@ def test_list_single_value_emits_anyof_ref_and_choice_list():
     }
 
 
-def test_list_multi_value_emits_array_anyof_ref():
+def test_list_on_multiple_category_is_single_select():
+    """A category's ismultiple says its observation can repeat on a waypoint.
+    It does not make a LIST attribute multi-select: only MLIST is, and the
+    import writes one value for a LIST."""
     from er_smart_sync.choices import choice_scope_key, derive_shared_choice_field
 
     dm = {
@@ -301,23 +304,32 @@ def test_list_multi_value_emits_array_anyof_ref():
     expected_field = derive_shared_choice_field(scope, "tags")
 
     json_prop = schema["json"]["properties"]["tags"]
-    assert json_prop["type"] == "array"
-    assert json_prop["uniqueItems"] is True
-    assert json_prop["deprecated"] is False
-    assert json_prop["description"] == ""
-    assert json_prop["title"] == "Tags"
-    assert json_prop["items"] == {
+    assert json_prop == {
         "type": "string",
+        "title": "Tags",
+        "description": "",
+        "deprecated": False,
         "anyOf": [{"$ref": f"/api/v2.0/schemas/choices.json?field={expected_field}"}],
     }
-    # Inline enum must not be present.
-    assert "enum" not in json_prop
-    assert "enum" not in json_prop["items"]
 
     ui_field = schema["ui"]["fields"]["tags"]
     assert ui_field["type"] == "CHOICE_LIST"
     assert ui_field["inputType"] == "DROPDOWN"
     assert ui_field["parent"] == "section-1"
+
+
+def test_mlist_on_multiple_category_is_multi_select():
+    dm = {
+        "categories": [
+            _category("c", is_multiple=True, attributes=[_cat_attr("tags")]),
+        ],
+        "attributes": [_attr("tags", "MLIST", display="Tags", options=[_option("a")])],
+    }
+    schema = build_event_types_v2(dm=dm, cm=None, ca_uuid=CA_UUID, ca_identifier=CA_ID)[
+        0
+    ].event_schema
+    json_prop = schema["json"]["properties"]["tags"]
+    assert json_prop["type"] == "array" and json_prop["uniqueItems"] is True
 
 
 def test_mlist_emits_array_anyof_ref():
