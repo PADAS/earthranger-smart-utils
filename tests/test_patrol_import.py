@@ -1225,3 +1225,63 @@ def test_a_smart_shape_that_is_not_a_polygon_is_counted_with_the_triangles(tmp_p
         if e["event_details"]["smart_"]["synthetic_geometry_reason"] == "not_a_polygon"
     ]
     assert ev["event_details"]["smart_"]["observation_uuid"] == obs_uuid
+
+
+# ── several event type sets ──────────────────────────────────────────────
+
+
+def test_the_import_counts_events_by_route(tmp_path):
+    """Two sets: the base data model's has every category, a configurable
+    model's has one. Waypoints marked with the model send that category to
+    its set; the same category on an unmarked waypoint is the model's alone,
+    so it goes there too; everything else goes to the base set."""
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = sorted(b.observed_category_hkeys())
+    own = cats[0]
+    marked = 0
+    for i, w in enumerate(b.waypoints()):
+        if i % 2 == 0:
+            w["configurable_model_uuid"] = "AA-11"
+    expect = Counter()
+    for w in b.waypoints():
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o["category_hkey"] != own:
+                    expect["base"] += 1
+                elif w.get("configurable_model_uuid"):
+                    expect["waypoint_model"] += 1
+                else:
+                    expect["category"] += 1
+    assert expect["waypoint_model"] and expect["category"] and expect["base"]
+    types = [{"value": f"base_{category_path(h)}", "is_active": True} for h in cats]
+    types.append({"value": f"herders_{category_path(own)}", "is_active": True})
+    api = FakeAPI(b, event_types=types)
+    sets = (EventTypeSet(None, "base"), EventTypeSet("aa11", "herders"))
+    led = ImportLedger(tmp_path / "ledger.json", "site|ca")
+    r = run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=led,
+        opts=ImportOptions(timezone="Africa/Libreville", event_type_sets=sets),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(api, b, checks=[check_event_types], event_type_sets=sets),
+    )
+    assert r.exit_code == 0 and not r.failed
+    assert r.report.routing["sets"][1]["waypoint_model"] == expect["waypoint_model"]
+    for rule in ("waypoint_model", "category", "base"):
+        assert r.counts[f"events_route_{rule}"] == expect[rule], rule
+    assert r.counts["observations_unmapped"] == 0
+    by_type = Counter(
+        e["event_type"].split("_")[0]
+        for e in api.events.values()
+        if e["event_type"] != "incident_collection"
+    )
+    assert by_type == {
+        "herders": expect["waypoint_model"] + expect["category"],
+        "base": expect["base"],
+    }

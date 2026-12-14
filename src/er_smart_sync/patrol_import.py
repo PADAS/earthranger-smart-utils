@@ -56,6 +56,9 @@ class ImportOptions:
     skip_incidents: bool = False
     allow_blocking: bool = False
     event_type_prefix: str | None = None
+    # several sets of event types to route observations across, in place of
+    # the one prefix (event_type_routes.EventTypeSet each)
+    event_type_sets: tuple = ()
     event_type_version: str = "v2"
     timezone: str | None = None
     workers: int = 1
@@ -119,6 +122,7 @@ def _resolver(api, bundle: Bundle, report: PreflightReport) -> tuple:
         event_types=dict(report.event_types_map),
         polygon_types=set(report.polygon_event_types),
         event_type_variants=dict(report.event_type_variants),
+        event_type_routes=dict(report.event_type_routes),
         collection_type=None,
     ), subjects
 
@@ -210,6 +214,12 @@ def _backfill_reported_by(api, planned: list, known: dict, counts) -> None:
         counts["events_reported_by"] += 1
 
 
+def _count_routes(counts, wp) -> None:
+    """With event type routes: the events each rule chose the type of."""
+    for rule in wp.routes:
+        counts[f"events_route_{rule}"] += 1
+
+
 def _count_polygons(counts, wp) -> None:
     """Count the waypoint's events by the geometry they carry: SMART's own
     polygon, one drawn around a point-only observation, and the polygons
@@ -238,18 +248,30 @@ def _planned_events(bundle, patrol, plan, ns, resolver) -> list:
         day_start = {d.leg_day_uuid: d.start.isoformat() for d in lt.days}
         fallback = leg_fallback_subject(leg, resolver)
         for w in leg["waypoints"]:
-            wp = build_waypoint(bundle, w, seg_id, ns, resolver, day_start.get(w["leg_day_uuid"]), fallback)
+            wp = build_waypoint(
+                bundle,
+                w,
+                seg_id,
+                ns,
+                resolver,
+                day_start.get(w["leg_day_uuid"]),
+                fallback,
+            )
             if wp is not None:
                 out += ([wp.parent] if wp.parent else []) + wp.events
     return out
 
 
-def _fill_reporters(api, bundle, patrol, plan, ns, resolver, counts, known: dict | None) -> None:
+def _fill_reporters(
+    api, bundle, patrol, plan, ns, resolver, counts, known: dict | None
+) -> None:
     """The reporters stage alone, for a patrol whose events are on the site
     from a version that wrote none: one patrol read, then the fill."""
     if known is None:
         known = ERPatrolAPI.events_of(api.get_patrol(plan.patrol["id"]))
-    _backfill_reported_by(api, _planned_events(bundle, patrol, plan, ns, resolver), known, counts)
+    _backfill_reported_by(
+        api, _planned_events(bundle, patrol, plan, ns, resolver), known, counts
+    )
 
 
 def _landed(counts, ev: dict) -> None:
@@ -277,7 +299,7 @@ def _create_event_safely(api, ev: dict, counts) -> dict:
             api.patch_event(ev["id"], {"reported_by": ev["reported_by"]})
             counts["events_reported_by_backfilled"] += 1
             existing = {**existing, "reported_by": ev["reported_by"]}
-        _landed(counts, existing)   # the reporter the site has, read or just written
+        _landed(counts, existing)  # the reporter the site has, read or just written
         return existing
 
 
@@ -334,19 +356,32 @@ def _import_events(
         fallback = leg_fallback_subject(leg, resolver)
         for w in leg["waypoints"]:
             wp = build_waypoint(
-                bundle, w, seg_id, ns, resolver, day_start.get(w["leg_day_uuid"]), fallback
+                bundle,
+                w,
+                seg_id,
+                ns,
+                resolver,
+                day_start.get(w["leg_day_uuid"]),
+                fallback,
             )
             if wp is None:
                 continue
             counts["observations_unmapped"] += len(wp.unmapped)
+            _count_routes(counts, wp)
             _count_polygons(counts, wp)
             waypoints.append((w, wp))
             if wp.parent and wp.parent["id"] not in known:
                 parents.append(wp.parent)
             children += [e for e in wp.events if e["id"] not in known]
-    planned = [ev for _, wp in waypoints for ev in ([wp.parent] if wp.parent else []) + wp.events]
+    planned = [
+        ev
+        for _, wp in waypoints
+        for ev in ([wp.parent] if wp.parent else []) + wp.events
+    ]
     counts["events_existing"] += sum(1 for ev in planned if ev["id"] in known)
-    _backfill_reported_by(api, planned, known, counts)   # counts the reporters the site confirms
+    _backfill_reported_by(
+        api, planned, known, counts
+    )  # counts the reporters the site confirms
     # parents first: a child names its collection by id, so the parent must
     # exist before the child's list is written
     on_site, failed = _post_event_lists(api, parents, counts, patrol.get("id"))
@@ -377,13 +412,17 @@ def _attach_files(api, bundle, event_id, files, on_site, counts, what: str) -> N
         with bundle.attachment_file(a) as path:
             if path is None:
                 counts["attachments_missing"] += 1
-                logger.warning("%s: attachment missing from the bundle: %s", what, a["path"])
+                logger.warning(
+                    "%s: attachment missing from the bundle: %s", what, a["path"]
+                )
                 continue
             if (
                 path.stat().st_size == 0
             ):  # SMART kept a zero-length photo; ER rejects an empty upload
                 counts["attachments_empty"] += 1
-                logger.warning("%s: attachment is empty in the bundle: %s", what, a["path"])
+                logger.warning(
+                    "%s: attachment is empty in the bundle: %s", what, a["path"]
+                )
                 continue
             # under the name SMART has: a fetched copy may be stored under another
             api.attach_file(event_id, str(path), a.get("filename", ""))
@@ -397,13 +436,15 @@ def _attach(api, bundle, wp, w, on_site, attached, ledger, patrol, counts) -> No
     if not files or w["uuid"] in attached:
         return
     for event_id, mine in files:
-        _attach_files(api, bundle, event_id, mine, on_site, counts, f"patrol {patrol.get('id')}")
+        _attach_files(
+            api, bundle, event_id, mine, on_site, counts, f"patrol {patrol.get('id')}"
+        )
     ledger.add_id(patrol["uuid"], "attached", w["uuid"])
 
 
 # ---- independent incidents: a waypoint's events, on no patrol
 
-INCIDENT_BATCH = 20   # incidents written, and recorded in the ledger, together
+INCIDENT_BATCH = 20  # incidents written, and recorded in the ledger, together
 
 
 def select_incidents(bundle: Bundle, opts: ImportOptions) -> list:
@@ -434,7 +475,9 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
     plans = []
     for w in batch:
         if not w.get("time"):
-            errors[w["uuid"]] = "the incident has no time; EarthRanger needs one for an event"
+            errors[w["uuid"]] = (
+                "the incident has no time; EarthRanger needs one for an event"
+            )
             continue
         wp = build_waypoint(bundle, w, None, ns, resolver, None)
         if wp is None:
@@ -442,6 +485,7 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
             plans.append((w, None))
             continue
         counts["observations_unmapped"] += len(wp.unmapped)
+        _count_routes(counts, wp)
         _count_polygons(counts, wp)
         plans.append((w, wp))
     parents = [wp.parent for _, wp in plans if wp and wp.parent]
@@ -455,16 +499,30 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
         if wp is None:
             done.append(w["uuid"])
             continue
-        bad = [e["id"] for e in ([wp.parent] if wp.parent else []) + wp.events if e["id"] in failed]
+        bad = [
+            e["id"]
+            for e in ([wp.parent] if wp.parent else []) + wp.events
+            if e["id"] in failed
+        ]
         if bad:
-            errors[w["uuid"]] = f"{len(bad)} event(s) rejected by EarthRanger: {', '.join(bad[:5])}"
+            errors[w["uuid"]] = (
+                f"{len(bad)} event(s) rejected by EarthRanger: {', '.join(bad[:5])}"
+            )
             continue
         try:
             attached = ledger.incident_attached(w["uuid"])
             for event_id, mine in wp.files():
                 if event_id in attached:
                     continue
-                _attach_files(api, bundle, event_id, mine, on_site, counts, f"incident {w.get('id')}")
+                _attach_files(
+                    api,
+                    bundle,
+                    event_id,
+                    mine,
+                    on_site,
+                    counts,
+                    f"incident {w.get('id')}",
+                )
                 ledger.add_incident_attached(w["uuid"], event_id)
         except Exception as e:  # one incident's files must not stop the others
             logger.exception("incident %s: attachments failed", w.get("id"))
@@ -561,7 +619,9 @@ def _import_one(
             _import_events(api, bundle, p, plan, ns, resolver, ledger, counts, known)
             ledger.done(p["uuid"], "events")
             ledger.drop_id(p["uuid"], "attached")
-            ledger.done(p["uuid"], "reporters")   # written with reported_by, or filled in
+            ledger.done(
+                p["uuid"], "reporters"
+            )  # written with reported_by, or filled in
         elif "reporters" in want and "reporters" not in done:
             # events written by a version before reported_by: fill it, with no other replay
             _fill_reporters(api, bundle, p, plan, ns, resolver, counts, known)
@@ -599,6 +659,7 @@ def run_import(
             timezone=opts.timezone,
             event_type_prefix=opts.event_type_prefix,
             event_type_version=opts.event_type_version,
+            event_type_sets=opts.event_type_sets,
         )
     result.report = report
     if report.blocking and not opts.allow_blocking:
@@ -654,7 +715,7 @@ def run_import(
     result.counts["already_imported"] = already
     incidents_done = ledger.incidents_done()
     incidents_todo = [w for w in incidents if w["uuid"] not in incidents_done]
-    if opts.limit:   # --limit counts incidents still to do too, on their own
+    if opts.limit:  # --limit counts incidents still to do too, on their own
         incidents_todo = incidents_todo[: opts.limit]
     if incidents:
         result.counts["incidents_already_imported"] = len(incidents) - len(
@@ -767,7 +828,9 @@ def run_import(
                 client = local.api
             counts: Counter = Counter()
             try:
-                errors = _import_incident_batch(client, bundle, batch, ns, resolver, ledger, counts)
+                errors = _import_incident_batch(
+                    client, bundle, batch, ns, resolver, ledger, counts
+                )
             except Exception as e:  # a batch's failure must not stop the run
                 logger.exception("incidents: a batch failed")
                 errors = {w["uuid"]: f"{type(e).__name__}: {e}" for w in batch}
