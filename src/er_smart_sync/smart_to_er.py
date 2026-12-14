@@ -8,9 +8,9 @@ It replaces ``smartconnect.er_sync_utils.build_earthranger_event_types``, which
 had several gaps:
 
 * No mapping for ``TIME`` or ``ATTACHMENT`` attributes (KeyError at runtime).
-* Multi-value ``LIST`` / ``MLIST`` attributes were forced down to a single
-  ``string`` field (the multi-value branch was hard-disabled with ``if
-  is_multiple and False``).
+* Multi-value ``MLIST`` attributes were forced down to a single ``string``
+  field (the multi-value branch was hard-disabled with ``if is_multiple and
+  False``).
 * ``DATE`` was emitted as a plain ``string`` with no JSON-Schema ``format``.
 * Inactive category attributes were silently dropped from the schema.
 
@@ -160,7 +160,6 @@ def _build_one_event_type(
     schema = _build_schema(
         attributes=attributes,
         leaf_attributes=leaf_attributes,
-        is_multiple=cat.is_multiple,
         attribute_configs=attribute_configs,
     )
     if not schema.properties:
@@ -180,7 +179,6 @@ def _build_schema(
     *,
     attributes: list[Attribute],
     leaf_attributes: list[CategoryAttribute],
-    is_multiple: bool,
     attribute_configs: list | None,
 ) -> EventSchema:
     """Build the JSON-Schema-shaped EventSchema for one event type."""
@@ -204,7 +202,6 @@ def _build_schema(
             prop = _attribute_property(
                 attribute=attribute,
                 is_active=cat_attr.is_active,
-                allow_multi=is_multiple,
                 options_config=attribute_options_config,
             )
         except Exception:
@@ -228,7 +225,6 @@ def _attribute_property(
     *,
     attribute: Attribute,
     is_active: bool,
-    allow_multi: bool,
     options_config: list | None,
 ) -> dict | None:
     """Build the JSON-Schema property dict for one attribute.
@@ -254,11 +250,15 @@ def _attribute_property(
         # code did) hides the attribute even on historical events.
         prop["readOnly"] = True
 
-    # Shape the multi-select wire type before any empty-options return: a
-    # LIST that allows multiple values is an array even when no (active)
-    # options remain, otherwise deactivating the last option would flip the
-    # field from array to string and orphan existing array-valued events.
-    is_multi = smart_type == "MLIST" or (smart_type == "LIST" and allow_multi)
+    # MLIST alone is multi-select. A category's ``ismultiple`` says its
+    # observation can repeat on a waypoint (each one is its own event); it
+    # says nothing about its attributes, and a LIST holds one value whatever
+    # the category allows.
+    # Shape the multi-select wire type before any empty-options return: an
+    # MLIST is an array even when no (active) options remain, otherwise
+    # deactivating the last option would flip the field from array to string
+    # and orphan existing array-valued events.
+    is_multi = smart_type == "MLIST"
     if is_multi:
         prop["type"] = "array"
         prop["items"] = {"type": "string"}

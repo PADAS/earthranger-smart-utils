@@ -306,7 +306,6 @@ def _choice(
     json_prop, ui = _build_choice_property_pair(
         smart_type="MLIST" if is_multiple else "LIST",
         display=title,
-        is_multiple=is_multiple,
         field_name=field_name,
         choices_base_url=choices_base_url,
     )

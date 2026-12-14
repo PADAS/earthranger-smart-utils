@@ -280,7 +280,6 @@ def _build_consolidated(
     disc_prop, disc_ui = _build_choice_property_pair(
         smart_type="LIST",
         display="Variant",
-        is_multiple=False,
         field_name=discriminator,
         choices_base_url=choices_base_url,
     )
@@ -301,7 +300,6 @@ def _build_consolidated(
         props, fields, field_order = _build_field_blocks(
             attributes=attributes,
             leaf_attributes=leaf_attributes,
-            is_multiple=bool(cat.is_multiple),
             attribute_configs=attribute_configs,
             choices_base_url=choices_base_url,
             scope_key=scope_key,
@@ -434,7 +432,6 @@ def _build_one(
     properties, ui_fields, field_order = _build_field_blocks(
         attributes=attributes,
         leaf_attributes=leaf_attributes,
-        is_multiple=bool(cat.is_multiple),
         attribute_configs=attribute_configs,
         choices_base_url=choices_base_url,
         scope_key=scope_key,
@@ -490,7 +487,6 @@ def _build_field_blocks(
     *,
     attributes: list[Attribute],
     leaf_attributes: list[CategoryAttribute],
-    is_multiple: bool,
     attribute_configs: list | None,
     choices_base_url: str = "/api/v2.0/schemas",
     scope_key: str = "",
@@ -527,7 +523,6 @@ def _build_field_blocks(
         json_prop, ui_field = _build_property_pair(
             smart_type=attribute.type,
             display=attribute.display,
-            is_multiple=is_multiple,
             attr_key=cat_attr.key,
             choices_base_url=choices_base_url,
             scope_key=scope_key,
@@ -548,7 +543,6 @@ def _build_property_pair(
     *,
     smart_type: str,
     display: str,
-    is_multiple: bool,
     attr_key: str = "",
     choices_base_url: str = "/api/v2.0/schemas",
     scope_key: str = "",
@@ -568,7 +562,6 @@ def _build_property_pair(
         return _build_choice_property_pair(
             smart_type=smart_type,
             display=display,
-            is_multiple=is_multiple,
             field_name=derive_shared_choice_field(scope_key, attr_key),
             choices_base_url=choices_base_url,
         )
@@ -595,7 +588,6 @@ def _build_choice_property_pair(
     *,
     smart_type: str,
     display: str,
-    is_multiple: bool,
     field_name: str,
     choices_base_url: str,
 ) -> tuple[dict, dict]:
@@ -603,7 +595,10 @@ def _build_choice_property_pair(
     CHOICE_LIST referencing the choices module's ``$ref`` URL for the
     caller-derived ``field_name``."""
     ref_url = f"{choices_base_url}/choices.json?field={field_name}"
-    is_array = smart_type == "MLIST" or (smart_type == "LIST" and is_multiple)
+    # MLIST alone is multi-select. A category's ``ismultiple`` says its
+    # observation can repeat on a waypoint (each one is its own event), not
+    # that its LIST attributes take several values: the import writes one.
+    is_array = smart_type == "MLIST"
 
     # Only the keys das's CHOICE_LIST ui metaschema allows: das strips any
     # other key on save, so emitting one makes every re-run see a change and

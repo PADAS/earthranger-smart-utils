@@ -139,7 +139,9 @@ def test_mlist_emits_array_of_enum():
     }
 
 
-def test_list_multi_on_multiple_category_emits_array_of_enum():
+def test_list_on_multiple_category_is_single_select():
+    """A category's ismultiple says its observation can repeat on a waypoint.
+    It does not make a LIST attribute multi-select: only MLIST is."""
     dm = {
         "categories": [
             _category(
@@ -158,8 +160,24 @@ def test_list_multi_on_multiple_category_emits_array_of_enum():
     }
     out = build_event_types(dm=dm, ca_uuid=CA_UUID, ca_identifier="X")
     prop = _schema(out[0])["properties"]["species"]
+    assert prop["type"] == "string"
+    assert prop["enum"] == ["lion", "tiger"]
+    assert "items" not in prop
+
+
+def test_mlist_on_multiple_category_is_multi_select():
+    dm = {
+        "categories": [
+            _category("observations", attributes=[_cat_attr("tags")], is_multiple=True),
+        ],
+        "attributes": [
+            _attr("tags", "MLIST", options=[_option("urgent"), _option("review")])
+        ],
+    }
+    out = build_event_types(dm=dm, ca_uuid=CA_UUID, ca_identifier="X")
+    prop = _schema(out[0])["properties"]["tags"]
     assert prop["type"] == "array"
-    assert prop["items"]["enum"] == ["lion", "tiger"]
+    assert prop["items"]["enum"] == ["urgent", "review"]
 
 
 def test_tree_emits_leaf_options_only():
@@ -424,18 +442,18 @@ def test_inactive_tree_leaves_excluded_from_enum():
     assert prop["enum"] == ["natural.disease"]
 
 
-def test_multi_list_all_options_inactive_keeps_array_type():
-    """Deactivating a multi-select LIST's last active option must not change
-    the field's wire type from array to string (#17 review) — existing
-    array-valued events would become incompatible with the schema."""
+def test_mlist_all_options_inactive_keeps_array_type():
+    """Deactivating an MLIST's last active option must not change the field's
+    wire type from array to string (#17 review) — existing array-valued events
+    would become incompatible with the schema."""
     dm = {
         "categories": [
-            _category("incidents", attributes=[_cat_attr("colors")], is_multiple=True),
+            _category("incidents", attributes=[_cat_attr("colors")]),
         ],
         "attributes": [
             _attr(
                 "colors",
-                "LIST",
+                "MLIST",
                 options=[_option("red", is_active=False)],
             )
         ],
@@ -445,6 +463,21 @@ def test_multi_list_all_options_inactive_keeps_array_type():
     assert prop["type"] == "array"
     assert prop["items"] == {"type": "string"}
     assert "enum" not in prop
+
+
+def test_list_all_options_inactive_on_multiple_category_stays_a_string():
+    dm = {
+        "categories": [
+            _category("incidents", attributes=[_cat_attr("colors")], is_multiple=True),
+        ],
+        "attributes": [
+            _attr("colors", "LIST", options=[_option("red", is_active=False)])
+        ],
+    }
+    out = build_event_types(dm=dm, ca_uuid=CA_UUID, ca_identifier="X")
+    prop = _schema(out[0])["properties"]["colors"]
+    assert prop["type"] == "string"
+    assert "items" not in prop
 
 
 def test_leaf_override_of_inherited_attribute_appears_once_v1():
