@@ -963,13 +963,25 @@ def _event_categories(ctx: PreflightContext) -> dict:
     ets = ctx.once(
         "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
     )
-    chosen, ambiguous, _, variants = resolve_event_types(
-        ctx.bundle, ets, ctx.event_type_prefix
-    )
     values: dict = {}  # event type value -> hkeys that resolve to it
-    for h, v in chosen.items():
-        values.setdefault(v, set()).add(h)
-    for h, vs in list(ambiguous.items()) + list(variants.items()):
+    if ctx.event_type_sets:
+        # several sets: the event types the routes write to, and for a
+        # category a set cannot settle, every type it might be
+        per_set, _, routes = _routes(ctx, ets)
+        for (_, h), r in routes.items():
+            if not r.left_out:
+                values.setdefault(r.value, set()).add(h)
+        unsettled = [
+            pair for r in per_set for part in (r[1], r[3]) for pair in part.items()
+        ]
+    else:
+        chosen, ambiguous, _, variants = resolve_event_types(
+            ctx.bundle, ets, ctx.event_type_prefix
+        )
+        for h, v in chosen.items():
+            values.setdefault(v, set()).add(h)
+        unsettled = list(ambiguous.items()) + list(variants.items())
+    for h, vs in unsettled:
         for v in vs:
             values.setdefault(v, set()).add(h)
     out: dict = {}
@@ -1010,6 +1022,45 @@ def _resolve_set(ctx: PreflightContext, ets: list, prefix, polygon_values: set):
             widened[hkey] = list(values)
     variants = {h: v for h, v in variants.items() if h not in widened}
     return chosen, ambiguous, unmatched, variants, widened
+
+
+def _polygon_values(ets: list) -> set:
+    return {
+        e["value"].lower()
+        for e in ets
+        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
+    }
+
+
+def _routes(ctx: PreflightContext, ets: list) -> tuple:
+    """Several event type sets: (each set resolved, the observed pairs, the
+    route of each pair). Worked out once for the checks that need it."""
+
+    def work():
+        polygon = _polygon_values(ets)
+        sets = ctx.event_type_sets
+        per_set = [_resolve_set(ctx, ets, s.prefix, polygon) for s in sets]
+        pairs = _observed_pairs(ctx.bundle)
+        # A configurable model's set has a category when it holds an active
+        # event type for it. A push of that model with history creates
+        # inactive types for the observed categories outside the model; those
+        # are not the model's, and must not take observations from the base
+        # data model's set. The base set's inactive types (parents, retired
+        # categories) do hold their history.
+        inactive = {
+            e["value"].lower()
+            for e in ets
+            if e.get("value") and e.get("is_active") is False
+        }
+        has = [
+            r[0]
+            if s.model is None
+            else {h: v for h, v in r[0].items() if v not in inactive}
+            for s, r in zip(sets, per_set, strict=True)
+        ]
+        return per_set, pairs, route(pairs, sets, has, ctx.skip_models)
+
+    return ctx.once("routes", work)
 
 
 def _observed_pairs(bundle: Bundle) -> dict:
@@ -1071,20 +1122,14 @@ def check_event_types(ctx: PreflightContext) -> list:
     ets = ctx.once(
         "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
     )
-    polygon_values = {
-        e["value"].lower()
-        for e in ets
-        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
-    }
+    polygon_values = _polygon_values(ets)
     used = _observed_categories(ctx.bundle)
     out = []
     sets = ctx.event_type_sets
     if sets:
         # several sets of event types: each observation goes to the set of the
         # model it belongs to (event_type_routes)
-        per_set = [_resolve_set(ctx, ets, s.prefix, polygon_values) for s in sets]
-        pairs = _observed_pairs(ctx.bundle)
-        routes = route(pairs, sets, [r[0] for r in per_set], ctx.skip_models)
+        per_set, pairs, routes = _routes(ctx, ets)
         summary = _routing_summary(sets, pairs, routes)
         ctx.cache["event_type_routes"] = routes
         ctx.cache["routing"] = summary

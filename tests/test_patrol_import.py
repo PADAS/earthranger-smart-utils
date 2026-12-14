@@ -1402,3 +1402,35 @@ def test_patrols_with_no_observations_follow_their_own_choice(tmp_path):
     api2, _ = _two_sets(b)
     r = _run_sets(api2, b, tmp_path / "x", sets)
     assert empty["uuid"] in r.imported and r.counts["patrols_left_out"] == 0
+
+
+def test_history_left_out_by_one_run_is_loaded_by_a_later_run_that_chooses_it(tmp_path):
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = Counter(
+        o["category_hkey"]
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    )
+    skip, n = cats.most_common(1)[0]
+    of_skip = lambda api: sum(  # noqa: E731
+        1 for e in api.events.values() if e["event_type"] == f"base_{category_path(skip)}"
+    )
+    api, EventTypeSet = _two_sets(b)
+    without = (EventTypeSet(None, "base", frozenset({skip})),)
+    r1 = _run_sets(api, b, tmp_path, without)
+    assert r1.exit_code == 0 and r1.counts["observations_left_out"] == n
+    assert of_skip(api) == 0
+    # the same choice again: nothing is opened again
+    again = _run_sets(api, b, tmp_path, without)
+    assert again.counts["events_created"] == 0 and "patrols_reopened" not in again.counts
+    # the category is now chosen: the patrols that held it back are written again
+    r2 = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base"),))
+    assert r2.exit_code == 0 and not r2.failed and not r2.incidents_failed
+    assert r2.counts["observations_left_out"] == 0
+    assert of_skip(api) == n
+    assert r2.counts["patrols_reopened"] + r2.counts["incidents_reopened"] > 0
+    r3 = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base"),))
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts

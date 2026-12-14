@@ -1429,3 +1429,84 @@ def test_a_category_nothing_has_does_not_block_when_its_observations_are_left_ou
         SiteFake(b, event_types=ets), b, skip_models=[ELSEWHERE], **kw
     )
     assert report.blocking == [] and report.routing["without_route"] == 0
+
+
+def test_permissions_cover_the_event_categories_of_every_set_in_use():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    model = "a" * 32
+    # set prefixes of no known shape, as a caller that names its own sets gives
+    ets = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True, "category": cat}
+        for h in observed
+        for p, cat in (("base", "cat_base"), ("herders", "cat_herders"))
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    sets = (EventTypeSet(None, "base"), EventTypeSet(model, "herders"))
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=sets,
+    ).findings
+    # unmarked observations of a category one configurable model has go to it
+    assert f.examples == ["cat_herders: add (event category)"] and f.affected_patrols
+    # a set no observation goes to asks for nothing
+    only_base = (EventTypeSet(None, "base"),)
+    assert (
+        run_preflight(
+            SiteFake(b, me=me, event_types=ets),
+            b,
+            checks=[check_permissions],
+            event_type_sets=only_base,
+        ).findings
+        == []
+    )
+    me["permissions"].pop("cat_base")
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=only_base,
+    ).findings
+    assert f.examples == ["cat_base: add (event category)"]
+
+
+def test_an_inactive_type_in_a_models_set_does_not_take_what_the_base_set_has():
+    b = load_bundle(FIXTURE)
+    observed = sorted(_observed(b))
+    model = "a" * 32
+    outside = observed[0]  # not on the model's forms: its type there is inactive
+    ets = [{"value": f"base_{category_path(h)}", "is_active": True} for h in observed]
+    ets += [
+        {"value": f"herders_{category_path(h)}", "is_active": h != outside}
+        for h in observed
+    ]
+    both = (EventTypeSet(None, "base"), EventTypeSet(model, "herders"))
+    r = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=both,
+    )
+    assert (
+        r.event_type_routes[(None, outside)].value == f"base_{category_path(outside)}"
+    )
+    assert r.event_type_routes[(None, observed[1])].set_index == 1
+    # without the base data model it has no route: the model does not have it
+    alone = (EventTypeSet(model, "herders"),)
+    r = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=alone,
+    )
+    assert (None, outside) not in r.event_type_routes
+    assert [f.code for f in r.warnings] == ["observations_without_route"]

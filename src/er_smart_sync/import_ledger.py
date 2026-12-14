@@ -45,6 +45,14 @@ class ImportLedger:
             p["ids"].update(ids)
             self._save()
 
+    def reopen(self, patrol_uuid: str, *stages: str) -> None:
+        """These stages of a patrol are to do again."""
+        with self._lock:
+            p = self._site["patrols"].get(patrol_uuid)
+            if p and set(stages) & set(p["stages"]):
+                p["stages"] = [s for s in p["stages"] if s not in stages]
+                self._save()
+
     def add_id(self, patrol_uuid: str, key: str, value: str) -> None:
         with self._lock:
             p = self._patrol(patrol_uuid)
@@ -103,12 +111,33 @@ class ImportLedger:
                 e["attached"].append(event_id)
                 self._save()
 
-    def mark_incidents(self, incident_uuids: list) -> None:
-        """Several at once: one write of the file, not one per incident."""
+    def mark_incidents(
+        self, incident_uuids: list, left_out: dict | None = None
+    ) -> None:
+        """Several at once: one write of the file, not one per incident.
+        left_out: {incident uuid: how many of its observations the run's
+        choice of history left out}, kept so a later run can tell."""
         with self._lock:
             for u in incident_uuids:
-                self._incidents()[u] = {"done": True}
+                n = (left_out or {}).get(u)
+                self._incidents()[u] = {"done": True, **({"left_out": n} if n else {})}
             self._save()
+
+    def incidents_left_out(self) -> dict:
+        """{incident uuid: observations left out} of the incidents done."""
+        with self._lock:
+            return {
+                u: e["left_out"]
+                for u, e in self._site.get("incidents", {}).items()
+                if e.get("done") and e.get("left_out")
+            }
+
+    def reopen_incidents(self, incident_uuids: list) -> None:
+        with self._lock:
+            for u in incident_uuids:
+                self._incidents().pop(u, None)
+            if incident_uuids:
+                self._save()
 
     def _save(self) -> None:
         if self.read_only:

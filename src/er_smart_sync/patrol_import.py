@@ -236,6 +236,19 @@ def _observation_keys(waypoints) -> list:
     ]
 
 
+def _left_out_count(waypoints, routes: dict) -> int:
+    """How many observations of these waypoints the routes leave out."""
+    return sum(
+        1
+        for k in _observation_keys(waypoints)
+        if (r := routes.get(k)) is not None and r.left_out
+    )
+
+
+def _patrol_waypoints(p: dict) -> list:
+    return [w for leg in p["legs"] for w in leg["waypoints"]]
+
+
 def _all_left_out(keys: list, routes: dict) -> bool:
     return bool(keys) and all(
         (r := routes.get(k)) is not None and r.left_out for k in keys
@@ -529,7 +542,8 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
             errors[w["uuid"]] = f"{type(e).__name__}: {e}"
             continue
         done.append(w["uuid"])
-    ledger.mark_incidents(done)
+    routes = resolver.event_type_routes or {}
+    ledger.mark_incidents(done, {w["uuid"]: _left_out_count([w], routes) for w in batch})
     counts["incidents_imported"] += len(done)
     return errors
 
@@ -617,7 +631,15 @@ def _import_one(
             ledger.done(p["uuid"], "locations")
         if "events" in want and "events" not in done:
             _import_events(api, bundle, p, plan, ns, resolver, ledger, counts, known)
-            ledger.done(p["uuid"], "events")
+            # how many observations the choice of history held back: a later
+            # run that chooses them opens the stage again (run_import)
+            ledger.done(
+                p["uuid"],
+                "events",
+                left_out=_left_out_count(
+                    _patrol_waypoints(p), resolver.event_type_routes or {}
+                ),
+            )
             ledger.drop_id(p["uuid"], "attached")
             ledger.done(p["uuid"], "reporters")   # written with reported_by, or filled in
         elif "reporters" in want and "reporters" not in done:
@@ -673,6 +695,18 @@ def run_import(
             result.counts["incidents_left_out"] += 1
             result.counts["observations_left_out"] += len(_observation_keys([w]))
     incidents = [w for w in incidents if w["uuid"] not in gone_incidents]
+    # an incident done while some of its observations were left out, which
+    # this run's choice would now load: to do again. Its events on the site
+    # are kept; the ones held back are added.
+    held = ledger.incidents_left_out()
+    again = [
+        w["uuid"]
+        for w in incidents
+        if held.get(w["uuid"], 0) > _left_out_count([w], routes)
+    ]
+    if again:
+        ledger.reopen_incidents(again)
+        result.counts["incidents_reopened"] = len(again)
     if report.blocking and incidents:
         # --allow-blocking skips the patrols a finding names. A finding that
         # blocks the site names every patrol, and which kind this is can no
@@ -703,6 +737,18 @@ def run_import(
         if p["uuid"] in reasons:
             result.skipped[p["uuid"]] = "blocked by " + ", ".join(reasons[p["uuid"]])
             continue
+        # events written while some observations were left out, which this
+        # run's choice would now load: the stage is to do again. The events on
+        # the site are kept (their ids are the same); the ones held back are added.
+        held = ledger.ids(p["uuid"]).get("left_out") or 0
+        if (
+            held
+            and "events" in want
+            and "events" in ledger.stages(p["uuid"])
+            and held > _left_out_count(_patrol_waypoints(p), routes)
+        ):
+            ledger.reopen(p["uuid"], "events", "reporters")
+            result.counts["patrols_reopened"] += 1
         if not want <= ledger.stages(p["uuid"]):
             if opts.limit and pending >= opts.limit:
                 continue
