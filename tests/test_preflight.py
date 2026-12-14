@@ -1240,8 +1240,9 @@ def test_routing_resolves_each_set_and_counts_by_rule(tmp_path):
     expected[2]["category"] = sum(
         n for (_, h), n in pairs.items() if h == research_only
     )
-    assert report.routing["sets"] == expected
-    assert report.routing["without_route"] == 0
+    assert report.routing["sets"] == [{**row, "left_out": 0} for row in expected]
+    assert report.routing["without_route"] == 0 and report.routing["left_out"] == 0
+    assert report.routing["left_out_models"] == []
     assert sum(
         sum(r[k] for k in ("waypoint_model", "category", "base")) for r in expected
     ) == (sum(pairs.values()))
@@ -1303,6 +1304,7 @@ def test_routing_warns_for_a_model_that_is_not_loaded(tmp_path):
         "category": mine.get(o[1], 0) + mine.get(o[2], 0),
         "base": sum(n for h, n in mine.items() if h not in (o[1], o[2])),
         "without_route": 0,
+        "left_out": 0,
     }
     assert ELSEWHERE in f.examples[0] and str(u["observations"]) in f.message
 
@@ -1363,3 +1365,67 @@ def test_one_set_resolves_as_it_did_before_the_sets(tmp_path):
     )
     assert report.event_types_map[o[0]] == f"base_{category_path(o[0])}"
     assert "routing" not in json.loads(render_json(report))
+
+
+def test_a_skipped_model_and_a_skipped_category_are_left_out_without_a_finding(
+    tmp_path,
+):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    pairs = _pairs(b)
+    shared, herders_only = o[0], o[1]
+    sets = (
+        SETS[0],
+        EventTypeSet(HERDERS, "herders", frozenset({herders_only})),
+        SETS[2],
+    )
+    report = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=sets,
+        skip_models=[_hyphenated(ELSEWHERE)],
+    )
+    assert report.findings == []
+    elsewhere = sum(n for (m, _), n in pairs.items() if m == ELSEWHERE)
+    bound = sum(
+        n for (m, h), n in pairs.items() if h == herders_only and m != ELSEWHERE
+    )
+    assert elsewhere and bound
+    assert report.routing["left_out_models"] == [
+        {"model": ELSEWHERE, "observations": elsewhere}
+    ]
+    assert report.routing["sets"][1]["left_out"] == bound
+    assert report.routing["sets"][1]["category"] == 0
+    assert report.routing["left_out"] == elsewhere + bound
+    assert (
+        report.routing["without_route"] == 0 and report.routing["unloaded_models"] == []
+    )
+    assert report.event_type_routes[(ELSEWHERE, shared)].left_out
+    assert report.event_type_routes[(None, herders_only)].left_out
+    assert report.event_type_routes[(HERDERS, shared)].value.startswith("herders_")
+    doc = json.loads(render_json(report))
+    assert {"model": ELSEWHERE, "category": shared, "event_type": None, "set": -1} == {
+        k: v
+        for k, v in next(
+            r
+            for r in doc["event_type_routes"]
+            if r["model"] == ELSEWHERE and r["category"] == shared
+        ).items()
+        if k != "rule"
+    }
+    assert "left out" in render_text(report)
+
+
+def test_a_category_nothing_has_does_not_block_when_its_observations_are_left_out(
+    tmp_path,
+):
+    b = _routed_bundle(tmp_path, models=(ELSEWHERE,))
+    ets, o = _set_types(b)
+    ets = [e for e in ets if e["value"] != f"base_{category_path(o[5])}"]
+    kw = dict(checks=[check_event_types], event_type_sets=SETS)
+    assert run_preflight(SiteFake(b, event_types=ets), b, **kw).blocking
+    report = run_preflight(
+        SiteFake(b, event_types=ets), b, skip_models=[ELSEWHERE], **kw
+    )
+    assert report.blocking == [] and report.routing["without_route"] == 0

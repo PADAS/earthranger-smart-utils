@@ -57,3 +57,39 @@ def test_no_route_without_a_base_model():
 
 def test_nothing_has_a_category_no_set_has():
     assert route([(None, "ghost.")], SETS, PER_SET) == {}
+
+
+def test_a_skipped_model_is_left_out_not_routed_elsewhere():
+    routes = route(
+        [("cc33", "boma."), ("cc33", "water."), (None, "boma.")],
+        SETS,
+        PER_SET,
+        skip_models=["CC-33"],
+    )
+    assert routes[("cc33", "boma.")] == Route(None, -1, "left_out")
+    assert routes[("cc33", "water.")] == Route(None, -1, "left_out")
+    assert routes[(None, "boma.")].rule == "category"
+
+
+def test_a_skipped_category_leaves_out_what_was_bound_for_it():
+    sets = [
+        SETS[0],
+        EventTypeSet("aa11", "herders", frozenset({"boma."})),
+        SETS[2],
+    ]
+    routes = route(
+        [("aa11", "boma."), (None, "boma."), ("aa11", "water."), ("bb22", "den.")],
+        sets,
+        PER_SET,
+    )
+    assert routes[("aa11", "boma.")] == Route(None, 1, "left_out")
+    assert routes[(None, "boma.")] == Route(None, 1, "left_out")
+    assert routes[("aa11", "water.")].value == "herders_water"
+    assert routes[("bb22", "den.")].value == "research_den"
+
+
+def test_a_skipped_category_of_the_base_model():
+    sets = [EventTypeSet(None, "base", frozenset({"water."})), *SETS[1:]]
+    routes = route([(None, "water."), ("aa11", "water.")], sets, PER_SET)
+    assert routes[(None, "water.")] == Route(None, 0, "left_out")
+    assert routes[("aa11", "water.")].value == "herders_water"

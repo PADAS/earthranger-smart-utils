@@ -15,6 +15,7 @@ from .choices import _fetch_existing, sanitize_choice_value
 from .event_type_routes import (
     BASE,
     CATEGORY,
+    LEFT_OUT,
     RULES,
     WAYPOINT_MODEL,
     norm_model,
@@ -80,6 +81,8 @@ class PreflightContext:
     # the site's sets of event types to route observations across (an
     # event_type_routes.EventTypeSet each); empty: one set, event_type_prefix
     event_type_sets: tuple = ()
+    # configurable models whose waypoints' observations are not imported
+    skip_models: tuple = ()
     cache: dict = field(default_factory=dict)
 
     def once(self, key: str, fn):
@@ -298,6 +301,7 @@ def run_preflight(
     event_type_version="v2",
     checks=None,
     event_type_sets=None,
+    skip_models=(),
 ) -> PreflightReport:
     if event_type_sets and event_type_prefix:
         raise ValueError(
@@ -311,6 +315,7 @@ def run_preflight(
         event_type_prefix=event_type_prefix,
         event_type_version=event_type_version,
         event_type_sets=tuple(event_type_sets or ()),
+        skip_models=tuple(skip_models or ()),
     )
     findings: list = []
     for check in checks if checks is not None else ALL_CHECKS:
@@ -1025,27 +1030,39 @@ def _observed_pairs(bundle: Bundle) -> dict:
 def _routing_summary(sets, pairs: dict, routes: dict) -> dict:
     loaded = {norm_model(s.model) for s in sets}
     rows = [
-        {"model": s.model, "prefix": s.prefix, **{r: 0 for r in RULES}} for s in sets
+        {"model": s.model, "prefix": s.prefix, **{r: 0 for r in RULES}, LEFT_OUT: 0}
+        for s in sets
     ]
     unloaded: dict = {}
-    without = 0
+    skipped: dict = {}
+    without = left_out = 0
     for (model, hkey), n in pairs.items():
         r = routes.get((model, hkey))
-        if r:
-            rows[r.set_index][r.rule] += n
-        else:
+        if r is None:
             without += n
+        elif r.left_out:
+            left_out += n
+            if r.set_index < 0:  # its model is skipped
+                skipped[model] = skipped.get(model, 0) + n
+                continue
+            rows[r.set_index][LEFT_OUT] += n
+        else:
+            rows[r.set_index][r.rule] += n
         if model is not None and model not in loaded:
             u = unloaded.setdefault(
                 model,
                 {"model": model, "observations": 0, CATEGORY: 0, BASE: 0}
-                | {"without_route": 0},
+                | {"without_route": 0, LEFT_OUT: 0},
             )
             u["observations"] += n
             u[r.rule if r else "without_route"] += n
     return {
         "sets": rows,
         "without_route": without,
+        LEFT_OUT: left_out,
+        "left_out_models": [
+            {"model": m, "observations": skipped[m]} for m in sorted(skipped)
+        ],
         "unloaded_models": [unloaded[m] for m in sorted(unloaded)],
     }
 
@@ -1067,17 +1084,19 @@ def check_event_types(ctx: PreflightContext) -> list:
         # model it belongs to (event_type_routes)
         per_set = [_resolve_set(ctx, ets, s.prefix, polygon_values) for s in sets]
         pairs = _observed_pairs(ctx.bundle)
-        routes = route(pairs, sets, [r[0] for r in per_set])
+        routes = route(pairs, sets, [r[0] for r in per_set], ctx.skip_models)
         summary = _routing_summary(sets, pairs, routes)
         ctx.cache["event_type_routes"] = routes
         ctx.cache["routing"] = summary
         ctx.cache["event_types_map"] = {}
         # (category, event type) for every route in use
-        chosen_pairs = sorted({(h, r.value) for (_, h), r in routes.items()})
+        chosen_pairs = sorted(
+            {(h, r.value) for (_, h), r in routes.items() if not r.left_out}
+        )
         widened_pairs = {
             (h, r.value): per_set[r.set_index][4][h]
             for (_, h), r in routes.items()
-            if h in per_set[r.set_index][4]
+            if not r.left_out and h in per_set[r.set_index][4]
         }
         ctx.cache["event_type_variants"] = {
             v: list(values) for (_, v), values in widened_pairs.items()
@@ -1428,7 +1447,11 @@ def render_text(report: PreflightReport) -> str:
                 f"{row[WAYPOINT_MODEL]} by the waypoint's model, "
                 f"{row[CATEGORY]} by category, {row[BASE]} as the base data model"
             )
-        lines += [f"  without an event type: {report.routing['without_route']}", ""]
+        lines += [
+            f"  without an event type: {report.routing['without_route']}",
+            f"  left out by choice: {report.routing[LEFT_OUT]}",
+            "",
+        ]
     if report.blocking and len(report.blocked_patrols) >= report.context.get(
         "patrols", 0
     ):
