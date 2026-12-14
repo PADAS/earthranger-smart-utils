@@ -9,6 +9,8 @@ which carry the full commit-level history.
 
 ### Fixed
 
+**A SMART `LIST` attribute is a single-select field whatever its category allows.** A `LIST` on a category with `ismultiple="true"` became a multi-select field, an array, in both the v1 and the v2 event type. In SMART that flag says the observation can repeat on a waypoint; only an `MLIST` attribute takes several values. `import-patrols` already wrote a `LIST` value as one string, so the field and the imported events disagreed. Now `LIST` is a string field and `MLIST` alone is an array. An event type a site already has keeps its multi-select field until a push that updates event types; `--mode create-only` leaves it. A legacy v1 event type of the old shape is not changed: EarthRanger still cannot migrate it to v2 ("Couldn't determine field type for field"), and the push stops there as before.
+
 **A long configurable model name no longer fails the push.** EarthRanger names two permission sets after a new event category's display, and answers 500 ("value too long for type character varying(80)") when the display has more than 46 characters. The display is the category identifier and the model's name, with no limit. A display over 46 characters is now cut and ends with four hex digits of the whole name; a value over 67 characters, the length das stores, is cut the same way with eight. Shorter ones are unchanged, and a category already on the site is found by its value as before.
 
 ### Changed
