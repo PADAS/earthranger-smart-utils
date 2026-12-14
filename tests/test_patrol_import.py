@@ -1285,3 +1285,120 @@ def test_the_import_counts_events_by_route(tmp_path):
         "herders": expect["waypoint_model"] + expect["category"],
         "base": expect["base"],
     }
+
+
+def _two_sets(b):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    cats = sorted(b.observed_category_hkeys())
+    types = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True}
+        for h in cats
+        for p in ("base", "herders")
+    ]
+    return FakeAPI(b, event_types=types), EventTypeSet
+
+
+def _run_sets(api, b, tmp_path, sets, **kw):
+    skip = kw.get("skip_models", ())
+    return run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=ImportLedger(tmp_path / "ledger.json", "site|ca"),
+        opts=ImportOptions(timezone="Africa/Libreville", event_type_sets=sets, **kw),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(
+            api, b, checks=[check_event_types], event_type_sets=sets, skip_models=skip
+        ),
+    )
+
+
+M1, M2 = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", "cccccccc-3333-4333-8333-cccccccccccc"
+
+
+def test_a_patrol_of_a_skipped_model_is_not_loaded_nor_its_track(tmp_path):
+    b = load_bundle(FIXTURE)
+    gone, kept = b.patrols[0], b.patrols[1:]
+    for p in b.patrols:
+        for leg in p["legs"]:
+            for w in leg["waypoints"]:
+                w["configurable_model_uuid"] = M2 if p is gone else M1
+    n_gone = sum(
+        len(g["observations"])
+        for leg in gone["legs"]
+        for w in leg["waypoints"]
+        for g in w["observation_groups"]
+    )
+    assert n_gone
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base"), EventTypeSet(M1, "herders"))
+    r = _run_sets(api, b, tmp_path, sets, skip_models=(M2,))
+    assert r.exit_code == 0 and sorted(r.imported) == sorted(p["uuid"] for p in kept)
+    assert (
+        r.counts["patrols_left_out"] == 1
+        and r.counts["observations_left_out"] == n_gone
+    )
+    assert len(api.patrols) == len(kept)
+    gone_legs = {leg["uuid"] for leg in gone["legs"]}
+    writes = sum(api.calls.values())
+    assert all(
+        e["event_type"].startswith("herders_")
+        for e in api.events.values()
+        if e["event_type"] != "incident_collection"
+    )
+    r2 = _run_sets(api, b, tmp_path, sets, skip_models=(M2,))
+    assert r2.exit_code == 0 and sum(api.calls.values()) == writes
+    assert r2.counts["patrols_left_out"] == 1
+    assert (
+        gone_legs
+    )  # the fake keeps no per-leg record of tracks; the patrol count is the check
+
+
+def test_a_skipped_category_leaves_its_events_out_of_a_patrol_that_is_loaded(tmp_path):
+    b = load_bundle(FIXTURE)
+    cats = Counter(
+        o["category_hkey"]
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    )
+    skip, n = cats.most_common(1)[0]
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base", frozenset({skip})),)
+    r = _run_sets(api, b, tmp_path, sets)
+    assert r.exit_code == 0 and r.counts["observations_left_out"] == n
+    assert r.counts["observations_unmapped"] == 0
+    from er_smart_sync.preflight import category_path
+
+    types = {e["event_type"] for e in api.events.values()}
+    assert f"base_{category_path(skip)}" not in types and len(types) > 1
+
+
+def test_patrols_with_no_observations_follow_their_own_choice(tmp_path):
+    b = load_bundle(FIXTURE)
+    empty = b.patrols[0]
+    for leg in empty["legs"]:
+        leg["waypoints"] = []
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base"),)
+    bare = {
+        p["uuid"]
+        for p in b.patrols
+        if not any(
+            g["observations"]
+            for leg in p["legs"]
+            for w in leg["waypoints"]
+            for g in w["observation_groups"]
+        )
+    }
+    assert empty["uuid"] in bare
+    r = _run_sets(api, b, tmp_path, sets, skip_patrols_without_observations=True)
+    assert not bare & set(r.imported) and len(r.imported) == len(b.patrols) - len(bare)
+    assert r.counts["patrols_left_out"] == len(bare)
+    assert r.counts["observations_left_out"] == 0
+    api2, _ = _two_sets(b)
+    r = _run_sets(api2, b, tmp_path / "x", sets)
+    assert empty["uuid"] in r.imported and r.counts["patrols_left_out"] == 0

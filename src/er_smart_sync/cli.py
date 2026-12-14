@@ -1048,16 +1048,33 @@ def patrol_datamodel_cmd(
         ctx.exit(1)
 
 
-def _event_type_sets(args: tuple, prefix: str | None) -> tuple:
+def _event_type_sets(
+    args: tuple, prefix: str | None, skip_models: tuple = (), skip_categories: tuple = ()
+) -> tuple:
     """--event-type-set values as EventTypeSets: PREFIX is the base data
-    model's set, CM_UUID=PREFIX a configurable model's."""
-    from .event_type_routes import EventTypeSet
+    model's set, CM_UUID=PREFIX a configurable model's. --skip-category
+    values name what a set leaves out: HKEY for the base data model's set,
+    CM_UUID=HKEY for a configurable model's."""
+    from .event_type_routes import EventTypeSet, norm_model
 
     if args and prefix:
         raise click.UsageError(
             "--event-type-set and --event-type-prefix cannot be used together: "
             "a set names its own prefix"
         )
+    if (skip_models or skip_categories) and not args:
+        raise click.UsageError(
+            "--skip-model and --skip-category need --event-type-set: they "
+            "choose among the sets' history"
+        )
+    skips: dict = {}
+    for arg in skip_categories:
+        model, _, hkey = arg.rpartition("=")
+        if not hkey:
+            raise click.UsageError(
+                f"--skip-category {arg!r}: give HKEY or CM_UUID=HKEY"
+            )
+        skips.setdefault(norm_model(model), set()).add(hkey)
     sets = []
     for arg in args:
         model, eq, set_prefix = arg.rpartition("=")
@@ -1066,11 +1083,22 @@ def _event_type_sets(args: tuple, prefix: str | None) -> tuple:
                 f"--event-type-set {arg!r}: give PREFIX (the base data model) "
                 "or CM_UUID=PREFIX (a configurable model)"
             )
-        sets.append(EventTypeSet(model or None, set_prefix))
+        sets.append(
+            EventTypeSet(
+                model or None,
+                set_prefix,
+                frozenset(skips.pop(norm_model(model), ())),
+            )
+        )
     if sum(1 for s in sets if s.model is None) > 1:
         raise click.UsageError(
             "--event-type-set: only one set can be the base data model's "
             "(a PREFIX with no CM_UUID=)"
+        )
+    if skips:
+        raise click.UsageError(
+            "--skip-category names a model with no --event-type-set: "
+            + ", ".join(sorted(m or "the base data model" for m in skips))
         )
     return tuple(sets)
 
@@ -1115,6 +1143,26 @@ def _event_type_sets(args: tuple, prefix: str | None) -> tuple:
     ),
 )
 @click.option(
+    "--skip-model",
+    "skip_models",
+    multiple=True,
+    metavar="CM_UUID",
+    help=(
+        "With --event-type-set: leave out the observations whose waypoint "
+        "names this configurable model. Repeatable"
+    ),
+)
+@click.option(
+    "--skip-category",
+    "skip_category_args",
+    multiple=True,
+    metavar="[CM_UUID=]HKEY",
+    help=(
+        "With --event-type-set: leave out the observations bound for this "
+        "category of a set (HKEY: the base data model's). Repeatable"
+    ),
+)
+@click.option(
     "--event-type-version",
     type=click.Choice(["v1", "v2"]),
     default=None,
@@ -1135,6 +1183,8 @@ def patrol_preflight_cmd(
     timezone,
     event_type_prefix,
     event_type_set_args,
+    skip_models,
+    skip_category_args,
     event_type_version,
     as_json,
 ):
@@ -1144,7 +1194,9 @@ def patrol_preflight_cmd(
     """
     from pathlib import Path
 
-    event_type_sets = _event_type_sets(event_type_set_args, event_type_prefix)
+    event_type_sets = _event_type_sets(
+        event_type_set_args, event_type_prefix, skip_models, skip_category_args
+    )
     bundle_path, er, language, tz = _resolve_bundle_options(
         config_file,
         bundle_dir,
@@ -1170,6 +1222,7 @@ def patrol_preflight_cmd(
         event_type_prefix=event_type_prefix,
         event_type_version=event_type_version or er.event_type_version,
         event_type_sets=event_type_sets,
+        skip_models=tuple(skip_models),
     )
     click.echo(render_json(report) if as_json else render_text(report))
     ctx.exit(report.exit_code)
@@ -1209,6 +1262,26 @@ def patrol_preflight_cmd(
         "configurable model. Repeatable; in place of --event-type-prefix"
     ),
 )
+@click.option(
+    "--skip-model",
+    "skip_models",
+    multiple=True,
+    metavar="CM_UUID",
+    help=(
+        "With --event-type-set: leave out the observations whose waypoint "
+        "names this configurable model. Repeatable"
+    ),
+)
+@click.option(
+    "--skip-category",
+    "skip_category_args",
+    multiple=True,
+    metavar="[CM_UUID=]HKEY",
+    help=(
+        "With --event-type-set: leave out the observations bound for this "
+        "category of a set (HKEY: the base data model's). Repeatable"
+    ),
+)
 @click.option("--event-type-version", type=click.Choice(["v1", "v2"]), default=None)
 @click.option(
     "--since",
@@ -1231,6 +1304,11 @@ def patrol_preflight_cmd(
 @click.option("--limit", type=int, default=None, help="At most N patrols, and at most N independent incidents")
 @click.option("--skip-events", is_flag=True, help="Do not import waypoint events, nor independent incidents")
 @click.option("--skip-tracks", is_flag=True, help="Do not import track points")
+@click.option(
+    "--skip-patrols-without-observations",
+    is_flag=True,
+    help="Do not import the patrols that have no observation",
+)
 @click.option("--skip-incidents", is_flag=True, help="Do not import independent incidents (waypoints recorded outside any patrol)")
 @click.option(
     "--allow-blocking",
@@ -1266,6 +1344,8 @@ def import_patrols_cmd(
     timezone,
     event_type_prefix,
     event_type_set_args,
+    skip_models,
+    skip_category_args,
     event_type_version,
     since,
     until,
@@ -1273,6 +1353,7 @@ def import_patrols_cmd(
     limit,
     skip_events,
     skip_tracks,
+    skip_patrols_without_observations,
     skip_incidents,
     allow_blocking,
     ledger_path,
@@ -1291,7 +1372,9 @@ def import_patrols_cmd(
     from .import_ledger import ImportLedger
     from .patrol_ids import namespace
 
-    event_type_sets = _event_type_sets(event_type_set_args, event_type_prefix)
+    event_type_sets = _event_type_sets(
+        event_type_set_args, event_type_prefix, skip_models, skip_category_args
+    )
     bundle_path, er, language, tz = _resolve_bundle_options(
         config_file,
         bundle_dir,
@@ -1349,6 +1432,8 @@ def import_patrols_cmd(
         allow_blocking=allow_blocking,
         event_type_prefix=event_type_prefix,
         event_type_sets=event_type_sets,
+        skip_models=tuple(skip_models),
+        skip_patrols_without_observations=skip_patrols_without_observations,
         event_type_version=event_type_version or er.event_type_version,
         timezone=tz,
         workers=workers,

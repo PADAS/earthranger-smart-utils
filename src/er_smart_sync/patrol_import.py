@@ -27,6 +27,7 @@ from erclient.er_errors import ERClientException
 
 from .bundle import Bundle
 from .er_patrol_api import SOURCE_PROVIDER
+from .event_type_routes import norm_model
 from .import_ledger import ImportLedger
 from .patrol_times import tracks_by_day
 from .preflight import PreflightReport, run_preflight
@@ -59,6 +60,10 @@ class ImportOptions:
     # several sets of event types to route observations across, in place of
     # the one prefix (event_type_routes.EventTypeSet each)
     event_type_sets: tuple = ()
+    # configurable models whose waypoints' observations are not imported
+    skip_models: tuple = ()
+    # a patrol with no observation belongs to no model: its own choice
+    skip_patrols_without_observations: bool = False
     event_type_version: str = "v2"
     timezone: str | None = None
     workers: int = 1
@@ -215,9 +220,50 @@ def _backfill_reported_by(api, planned: list, known: dict, counts) -> None:
 
 
 def _count_routes(counts, wp) -> None:
-    """With event type routes: the events each rule chose the type of."""
+    """With event type routes: the events each rule chose the type of, and the
+    observations chosen not to be loaded."""
     for rule in wp.routes:
         counts[f"events_route_{rule}"] += 1
+    counts["observations_left_out"] += len(wp.left_out)
+
+
+def _observation_keys(waypoints) -> list:
+    return [
+        (norm_model(w.get("configurable_model_uuid")), o["category_hkey"])
+        for w in waypoints
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    ]
+
+
+def _all_left_out(keys: list, routes: dict) -> bool:
+    return bool(keys) and all(
+        (r := routes.get(k)) is not None and r.left_out for k in keys
+    )
+
+
+def left_out_patrols(
+    bundle: Bundle, routes: dict, skip_without_observations: bool = False
+) -> set:
+    """The patrols the choice of history leaves out, by uuid: those whose
+    every observation has a LEFT_OUT route (preflight's event_type_routes),
+    and, when asked, those with no observation at all. A patrol with one
+    observation to load is loaded, with its track."""
+    out = set()
+    for p in bundle.patrols:
+        keys = _observation_keys(w for leg in p["legs"] for w in leg["waypoints"])
+        if (skip_without_observations and not keys) or _all_left_out(keys, routes):
+            out.add(p["uuid"])
+    return out
+
+
+def left_out_incidents(bundle: Bundle, routes: dict) -> set:
+    """The independent incidents whose every observation has a LEFT_OUT route."""
+    return {
+        w["uuid"]
+        for w in bundle.incidents
+        if _all_left_out(_observation_keys([w]), routes)
+    }
 
 
 def _count_polygons(counts, wp) -> None:
@@ -612,12 +658,21 @@ def run_import(
             event_type_prefix=opts.event_type_prefix,
             event_type_version=opts.event_type_version,
             event_type_sets=opts.event_type_sets,
+            skip_models=opts.skip_models,
         )
     result.report = report
     if report.blocking and not opts.allow_blocking:
         result.stopped = True
         return result
     incidents = select_incidents(bundle, opts)
+    routes = report.event_type_routes
+    gone = left_out_patrols(bundle, routes, opts.skip_patrols_without_observations)
+    gone_incidents = left_out_incidents(bundle, routes)
+    for w in incidents:
+        if w["uuid"] in gone_incidents:
+            result.counts["incidents_left_out"] += 1
+            result.counts["observations_left_out"] += len(_observation_keys([w]))
+    incidents = [w for w in incidents if w["uuid"] not in gone_incidents]
     if report.blocking and incidents:
         # --allow-blocking skips the patrols a finding names. A finding that
         # blocks the site names every patrol, and which kind this is can no
@@ -637,6 +692,14 @@ def run_import(
     # --limit counts patrols still to do, so successive runs move on
     pending = 0
     for p in select_patrols(bundle, replace(opts, limit=None)):
+        if p["uuid"] in gone:
+            # not this load's to write: left out before the blocking findings,
+            # which are about what is imported
+            result.counts["patrols_left_out"] += 1
+            result.counts["observations_left_out"] += len(
+                _observation_keys(w for leg in p["legs"] for w in leg["waypoints"])
+            )
+            continue
         if p["uuid"] in reasons:
             result.skipped[p["uuid"]] = "blocked by " + ", ".join(reasons[p["uuid"]])
             continue

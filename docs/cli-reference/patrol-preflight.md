@@ -19,6 +19,8 @@ er-smart-sync patrol-preflight --bundle work/export/050500/bundle \
 | `--timezone NAME` | the zone you know the site uses; a mismatch with the bundle is blocking |
 | `--event-type-prefix PREFIX` | which data model push to import against when several match (see Event types) |
 | `--event-type-set [CM_UUID=]PREFIX` | a set of event types to route observations across: `PREFIX` for the base data model, `CM_UUID=PREFIX` for a configurable model. Repeatable; in place of `--event-type-prefix` (see Several event type sets) |
+| `--skip-model CM_UUID` | with `--event-type-set`: leave out the observations whose waypoint names this configurable model. Repeatable |
+| `--skip-category [CM_UUID=]HKEY` | with `--event-type-set`: leave out the observations bound for this category of a set; `HKEY` alone is the base data model's. Repeatable |
 | `--event-type-version v1\|v2` | event type API version (default `earthranger.event_type_version`, v2) |
 | `--json` | print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, `event_types_map`, the event type each observed category resolves to, and `event_type_variants`, the variant event types a category's type was chosen from |
 
@@ -132,9 +134,17 @@ no event type is blocking, as it is for one set. Without it, the observations
 are left out of the import and the report counts them
 (`observations_without_route`).
 
+**Choosing what is imported.** Where an observation goes and whether it is
+imported are separate choices. `--skip-model` leaves out the observations of
+the waypoints that name a model: they are not routed elsewhere. `--skip-category`
+leaves out the observations the rule sends to one category of one set; the
+event type stays on the site. `import-patrols` does not create a patrol whose
+every observation is left out, nor its track, and likewise an independent
+incident. Neither option raises a finding.
+
 The text report ends with the number of observations each rule sent to each
-set. `--json` adds `routing` (those counts, the observations without an event
-type, and the models that are not among the sets) and `event_type_routes`
+set, and how many are left out by choice. `--json` adds `routing` (those counts, the observations without an event
+type, those left out by choice, and the models that are not among the sets) and `event_type_routes`
 (the event type for each waypoint model and category). `event_types_map` is
 then empty, and `event_type_variants` is keyed by event type.
 

@@ -24,6 +24,9 @@ er-smart-sync --dry-run import-patrols --config sync.yaml        # what it would
 | `--timezone NAME` | the zone you know the site uses. If it differs from the bundle's, the command stops |
 | `--event-type-prefix PREFIX` | which data model push to import against when several match (see patrol-preflight) |
 | `--event-type-set [CM_UUID=]PREFIX` | a set of event types to route observations across: `PREFIX` for the base data model, `CM_UUID=PREFIX` for a configurable model. Repeatable; in place of `--event-type-prefix` (see patrol-preflight, Several event type sets) |
+| `--skip-model CM_UUID` | with `--event-type-set`: leave out the observations whose waypoint names this configurable model. Repeatable |
+| `--skip-category [CM_UUID=]HKEY` | with `--event-type-set`: leave out the observations bound for this category of a set; `HKEY` alone is the base data model's. Repeatable |
+| `--skip-patrols-without-observations` | do not import the patrols that have no observation |
 | `--event-type-version v1\|v2` | event type API version (default `earthranger.event_type_version`, v2) |
 | `--since DATE`, `--until DATE` | only patrols starting in this window (`YYYY-MM-DD`, inclusive) |
 | `--patrol ID` | only this patrol, by SMART id (`SMART_000123`) or uuid. Repeatable |
@@ -70,6 +73,8 @@ Exit status:
 **Retired staff.** das accepts only active rangers on a segment. The import reactivates retired members for the run and retires them again when it ends. If a run is interrupted, the next run finishes the retirement, because the ledger records who was reactivated.
 
 **Several event type sets.** With `--event-type-set`, each observation's event is of the type its route gives (see [patrol-preflight](patrol-preflight.md#several-event-type-sets)). The event's SMART details carry `event_type_route`: `waypoint_model`, `category` or `base`. The summary counts the events by rule (`events_route_waypoint_model`, `events_route_category`, `events_route_base`), and an observation with no route under `observations_unmapped`. With or without the option, an event whose waypoint names a configurable model carries it as `configurable_model_uuid` in its SMART details. Events a previous run created are not moved to another type.
+
+**What is left out.** With `--skip-model` or `--skip-category`, an observation that is left out has no event, and a waypoint's collection is for the observations that remain. A patrol whose every observation is left out is not created and its track is not imported; the same holds for an independent incident, and with `--skip-patrols-without-observations` for a patrol that has no observation. The summary counts `observations_left_out`, `patrols_left_out` and `incidents_left_out`. What a previous run created stays on the site.
 
 ## Speed
 

@@ -332,6 +332,9 @@ class WaypointPlan:
     polygons_dropped: list = field(default_factory=list)
     # with event type routes: the rule that chose each event's type, in order
     routes: list = field(default_factory=list)
+    # observations chosen not to be loaded (a LEFT_OUT route): no event, and
+    # not counted with the unmapped ones
+    left_out: list = field(default_factory=list)
 
     def files(self) -> list:
         """(event id, attachments) for each event that has files to carry: an
@@ -381,6 +384,22 @@ def build_waypoint(
     observations = [(g, o) for g in w["observation_groups"] for o in g["observations"]]
     if not observations:
         return None
+    model = norm_model(w.get("configurable_model_uuid"))
+    routed = bool(resolver.event_type_routes)
+    left_out = []
+    if routed:
+        # what the load chose to leave out is as if SMART had not recorded it:
+        # the collection is for the observations that remain
+        kept = []
+        for g, o in observations:
+            chosen = resolver.event_type_routes.get((model, o["category_hkey"]))
+            if chosen is not None and chosen.left_out:
+                left_out.append(o["uuid"])
+            else:
+                kept.append((g, o))
+        observations = kept
+        if not observations:
+            return WaypointPlan(w["uuid"], None, [], [], [], left_out=left_out)
     base: dict = {"time": w.get("time") or fallback_time}
     if base["time"]:
         # The events API shows sort_at as updated_at and orders the feed by
@@ -393,7 +412,6 @@ def build_waypoint(
         base["patrol_segments"] = [segment_id]
     # what of the waypoint itself each of its events carries
     smart = {"waypoint_uuid": w["uuid"]}
-    model = norm_model(w.get("configurable_model_uuid"))
     if incident:
         smart["incident_id"] = w.get("id")
         if w.get("incident_type"):
@@ -411,7 +429,6 @@ def build_waypoint(
             "event_details": {"smart_": dict(smart)},
         }
     events, unmapped, own_files, polygons_dropped, routes = [], [], {}, [], []
-    routed = bool(resolver.event_type_routes)
     for g, o in observations:
         if routed:
             chosen = resolver.event_type_routes.get((model, o["category_hkey"]))
@@ -493,6 +510,7 @@ def build_waypoint(
         own_files,
         polygons_dropped,
         routes,
+        left_out,
     )
 
 
