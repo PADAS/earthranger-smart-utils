@@ -348,3 +348,26 @@ def test_a_polygon_attribute_is_a_known_type_and_other_types_are_not(tmp_path):
     f.write_text(json.dumps(doc))
     with pytest.raises(BundleError, match="patrols.json"):
         load_bundle(tmp_path / "b")
+
+
+def test_a_patrol_waypoint_may_name_its_model(tmp_path):
+    """SMART 8 records the configurable model of a waypoint. A bundle written
+    before the export carried it has no such key, and loads as it did."""
+    shutil.copytree(FIXTURE, tmp_path / "b")
+    f = tmp_path / "b" / "patrols.json"
+    doc = json.loads(f.read_text())
+    wps = [w for p in doc["patrols"] for leg in p["legs"] for w in leg["waypoints"]]
+    assert all("configurable_model_uuid" not in w for w in wps)
+    wps[0]["configurable_model_uuid"] = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+    wps[1]["configurable_model_uuid"] = None
+    f.write_text(json.dumps(doc))
+    m = tmp_path / "b" / "manifest.json"
+    man = json.loads(m.read_text())
+    man["counts"]["waypoints_with_model"] = 1
+    m.write_text(json.dumps(man))
+    b = load_bundle(tmp_path / "b")
+    assert next(b.waypoints())["configurable_model_uuid"].startswith("aaaaaaaa")
+    wps[0]["configurable_model_uuid"] = "herders"
+    f.write_text(json.dumps(doc))
+    with pytest.raises(BundleError, match="configurable_model_uuid"):
+        load_bundle(tmp_path / "b")

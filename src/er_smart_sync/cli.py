@@ -1048,6 +1048,33 @@ def patrol_datamodel_cmd(
         ctx.exit(1)
 
 
+def _event_type_sets(args: tuple, prefix: str | None) -> tuple:
+    """--event-type-set values as EventTypeSets: PREFIX is the base data
+    model's set, CM_UUID=PREFIX a configurable model's."""
+    from .event_type_routes import EventTypeSet
+
+    if args and prefix:
+        raise click.UsageError(
+            "--event-type-set and --event-type-prefix cannot be used together: "
+            "a set names its own prefix"
+        )
+    sets = []
+    for arg in args:
+        model, eq, set_prefix = arg.rpartition("=")
+        if not set_prefix or (eq and not model):
+            raise click.UsageError(
+                f"--event-type-set {arg!r}: give PREFIX (the base data model) "
+                "or CM_UUID=PREFIX (a configurable model)"
+            )
+        sets.append(EventTypeSet(model or None, set_prefix))
+    if sum(1 for s in sets if s.model is None) > 1:
+        raise click.UsageError(
+            "--event-type-set: only one set can be the base data model's "
+            "(a PREFIX with no CM_UUID=)"
+        )
+    return tuple(sets)
+
+
 @main.command("patrol-preflight")
 @click.option(
     "--config",
@@ -1077,6 +1104,17 @@ def patrol_datamodel_cmd(
     ),
 )
 @click.option(
+    "--event-type-set",
+    "event_type_set_args",
+    multiple=True,
+    metavar="[CM_UUID=]PREFIX",
+    help=(
+        "A set of event types to route observations across, by its value "
+        "prefix: PREFIX for the base data model, CM_UUID=PREFIX for a "
+        "configurable model. Repeatable; in place of --event-type-prefix"
+    ),
+)
+@click.option(
     "--event-type-version",
     type=click.Choice(["v1", "v2"]),
     default=None,
@@ -1096,6 +1134,7 @@ def patrol_preflight_cmd(
     smart_language,
     timezone,
     event_type_prefix,
+    event_type_set_args,
     event_type_version,
     as_json,
 ):
@@ -1105,6 +1144,7 @@ def patrol_preflight_cmd(
     """
     from pathlib import Path
 
+    event_type_sets = _event_type_sets(event_type_set_args, event_type_prefix)
     bundle_path, er, language, tz = _resolve_bundle_options(
         config_file,
         bundle_dir,
@@ -1129,6 +1169,7 @@ def patrol_preflight_cmd(
         timezone=tz,
         event_type_prefix=event_type_prefix,
         event_type_version=event_type_version or er.event_type_version,
+        event_type_sets=event_type_sets,
     )
     click.echo(render_json(report) if as_json else render_text(report))
     ctx.exit(report.exit_code)
@@ -1156,6 +1197,17 @@ def patrol_preflight_cmd(
     "--event-type-prefix",
     default=None,
     help="Prefix of the data model push to import against",
+)
+@click.option(
+    "--event-type-set",
+    "event_type_set_args",
+    multiple=True,
+    metavar="[CM_UUID=]PREFIX",
+    help=(
+        "A set of event types to route observations across, by its value "
+        "prefix: PREFIX for the base data model, CM_UUID=PREFIX for a "
+        "configurable model. Repeatable; in place of --event-type-prefix"
+    ),
 )
 @click.option("--event-type-version", type=click.Choice(["v1", "v2"]), default=None)
 @click.option(
@@ -1213,6 +1265,7 @@ def import_patrols_cmd(
     smart_language,
     timezone,
     event_type_prefix,
+    event_type_set_args,
     event_type_version,
     since,
     until,
@@ -1238,6 +1291,7 @@ def import_patrols_cmd(
     from .import_ledger import ImportLedger
     from .patrol_ids import namespace
 
+    event_type_sets = _event_type_sets(event_type_set_args, event_type_prefix)
     bundle_path, er, language, tz = _resolve_bundle_options(
         config_file,
         bundle_dir,
@@ -1294,6 +1348,7 @@ def import_patrols_cmd(
         skip_incidents=skip_incidents,
         allow_blocking=allow_blocking,
         event_type_prefix=event_type_prefix,
+        event_type_sets=event_type_sets,
         event_type_version=event_type_version or er.event_type_version,
         timezone=tz,
         workers=workers,

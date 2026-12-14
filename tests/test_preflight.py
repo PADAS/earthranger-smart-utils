@@ -1137,7 +1137,17 @@ def test_the_form_named_as_the_category_wins_when_a_form_holds_its_name():
 
 # ── several event type sets: an observation goes to its model's set ──────
 
-HERDERS, RESEARCH, ELSEWHERE = "aa11", "bb22", "cc33"
+HERDERS, RESEARCH, ELSEWHERE = (
+    "aaaaaaaa11114111811100000000aaaa",
+    "bbbbbbbb22224222822200000000bbbb",
+    "cccccccc33334333833300000000cccc",
+)
+
+
+def _hyphenated(m):
+    return f"{m[:8]}-{m[8:12]}-{m[12:16]}-{m[16:20]}-{m[20:]}"
+
+
 SETS = (
     EventTypeSet(None, "base"),
     EventTypeSet(HERDERS, "herders"),
@@ -1159,7 +1169,7 @@ def _routed_bundle(tmp_path, models=(HERDERS, None, ELSEWHERE)):
                     m = models[i % len(models)]
                     i += 1
                     if m is not None:
-                        w["configurable_model_uuid"] = m
+                        w["configurable_model_uuid"] = _hyphenated(m)
 
     return _edited(tmp_path, edit)
 
@@ -1169,7 +1179,8 @@ def _pairs(b):
     for w in b.waypoints():
         for g in w["observation_groups"]:
             for o in g["observations"]:
-                key = (w.get("configurable_model_uuid"), o["category_hkey"])
+                m = w.get("configurable_model_uuid")
+                key = (m.replace("-", "") if m else None, o["category_hkey"])
                 out[key] = out.get(key, 0) + 1
     return out
 
