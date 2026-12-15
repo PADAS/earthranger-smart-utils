@@ -1510,3 +1510,97 @@ def test_an_inactive_type_in_a_models_set_does_not_take_what_the_base_set_has():
     )
     assert (None, outside) not in r.event_type_routes
     assert [f.code for f in r.warnings] == ["observations_without_route"]
+
+
+def test_a_permission_names_only_the_patrols_whose_observations_go_to_that_category(
+    tmp_path,
+):
+    def edit(name, doc):  # one patrol's waypoints were recorded with herders
+        if name == "patrols":
+            first = next(
+                p
+                for p in doc["patrols"]
+                if any(
+                    w["observation_groups"]
+                    for leg in p["legs"]
+                    for w in leg["waypoints"]
+                )
+            )
+            for leg in first["legs"]:
+                for w in leg["waypoints"]:
+                    w["configurable_model_uuid"] = _hyphenated(HERDERS)
+
+    b = _edited(tmp_path, edit)
+    o = _observed(b)
+    ets = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True, "category": cat}
+        for h in o
+        for p, cat in (
+            ("base", "cat_base"),
+            ("herders", "cat_herders"),
+            ("research", "cat_research"),
+        )
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    # every category is on two models' sets: an unmarked waypoint's go to the
+    # base set, a waypoint marked with herders to herders'
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=SETS,
+    ).findings
+    # research's set takes nothing: its category is not asked for
+    assert f.examples == ["cat_herders: add (event category)"]
+    marked = {
+        p["uuid"]
+        for p in b.patrols
+        for leg in p["legs"]
+        for w in leg["waypoints"]
+        if w.get("configurable_model_uuid") and w["observation_groups"]
+    }
+    assert len(marked) == 1
+    assert set(f.affected_patrols) == marked
+
+
+def test_a_variant_no_observation_goes_to_asks_for_no_permission():
+    b = load_bundle(FIXTURE)
+    o = _observed(b)
+    ets = [
+        {"value": f"base_{category_path(h)}", "is_active": True, "category": "cat_base"}
+        for h in o
+    ]
+    # the model's set has the first category as two forms' variants, neither
+    # the widest: not a route, so the base set takes its observations
+    ets += [
+        {
+            "value": f"herders_{category_path(o[0])}_{form}",
+            "is_active": True,
+            "category": "cat_herders",
+        }
+        for form in ("ranger_form_0a1b2c3d", "other_form_4e5f6a7b")
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    sets = (EventTypeSet(None, "base"), EventTypeSet(HERDERS, "herders"))
+    r = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions, check_event_types],
+        event_type_sets=sets,
+    )
+    assert all(x.set_index == 0 for x in r.event_type_routes.values())
+    assert [f.code for f in r.findings if f.code == "permissions"] == []

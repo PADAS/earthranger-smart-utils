@@ -1434,3 +1434,83 @@ def test_history_left_out_by_one_run_is_loaded_by_a_later_run_that_chooses_it(tm
     assert r2.counts["patrols_reopened"] + r2.counts["incidents_reopened"] > 0
     r3 = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base"),))
     assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts
+
+
+def _obs_by_patrol(b):
+    """{patrol uuid: the category of each of its observations}."""
+    return {
+        p["uuid"]: [
+            o["category_hkey"]
+            for leg in p["legs"]
+            for w in leg["waypoints"]
+            for g in w["observation_groups"]
+            for o in g["observations"]
+        ]
+        for p in b.patrols
+    }
+
+
+def _types_of(api, prefix):
+    return Counter(
+        e["event_type"] for e in api.events.values() if e["event_type"].startswith(prefix)
+    )
+
+
+def test_observations_without_a_route_are_held_back_and_loaded_once_they_have_one(
+    tmp_path,
+):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    by_patrol = _obs_by_patrol(b)
+    cats = Counter(h for hs in by_patrol.values() for h in hs)
+    own = cats.most_common()[-1][0]  # the one category the model's set has
+    types = [{"value": f"base_{category_path(h)}", "is_active": True} for h in cats]
+    types.append({"value": f"herders_{category_path(own)}", "is_active": True})
+    api = FakeAPI(b, event_types=types)
+    model = (EventTypeSet("aa11", "herders"),)
+    r1 = _run_sets(api, b, tmp_path, model)
+    assert r1.exit_code == 0 and not r1.failed
+    # a patrol none of whose observations has an event type is not created
+    none = {u for u, hs in by_patrol.items() if hs and own not in hs}
+    assert none and r1.counts["patrols_left_out"] == len(none)
+    assert not none & set(r1.imported)
+    assert not _types_of(api, "base_")
+    assert r1.counts["observations_unmapped"] == sum(
+        n for h, n in cats.items() if h != own
+    )
+    # the base data model joins: what had no route is written, each once
+    both = (EventTypeSet(None, "base"), *model)
+    r2 = _run_sets(api, b, tmp_path, both)
+    assert r2.exit_code == 0 and not r2.failed
+    assert sum(_types_of(api, "base_").values()) == sum(
+        n for h, n in cats.items() if h != own
+    )
+    assert none <= set(r2.imported)
+    r3 = _run_sets(api, b, tmp_path, both)
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts
+
+
+def test_choosing_what_was_held_back_loads_it_even_when_as_much_is_now_left_out(
+    tmp_path,
+):
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    by_patrol = _obs_by_patrol(b)
+    # a patrol with two categories, as many observations of the one as the other
+    a, other = next(
+        (x, y)
+        for hs in by_patrol.values()
+        for x in sorted(set(hs))
+        for y in sorted(set(hs))
+        if x != y and hs.count(x) == hs.count(y)
+    )
+    api, EventTypeSet = _two_sets(b)
+    _run_sets(api, b, tmp_path, (EventTypeSet(None, "base", frozenset({a})),))
+    assert _types_of(api, "base_")[f"base_{category_path(a)}"] == 0
+    r = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base", frozenset({other})),))
+    assert r.exit_code == 0 and not r.failed
+    total = sum(hs.count(a) for hs in by_patrol.values())
+    assert _types_of(api, "base_")[f"base_{category_path(a)}"] == total

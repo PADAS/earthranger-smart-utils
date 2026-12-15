@@ -236,12 +236,34 @@ def _observation_keys(waypoints) -> list:
     ]
 
 
-def _left_out_count(waypoints, routes: dict) -> int:
-    """How many observations of these waypoints the routes leave out."""
-    return sum(
-        1
-        for k in _observation_keys(waypoints)
-        if (r := routes.get(k)) is not None and r.left_out
+def _writable(key: tuple, routes: dict) -> bool:
+    """With event type routes: this (model, category) has an event type to be
+    written with. One left out by choice has not, nor has one with no route."""
+    r = routes.get(key)
+    return r is not None and not r.left_out
+
+
+def _left_out_count(keys, routes: dict) -> int:
+    """How many of these observations the routes leave out by choice."""
+    return sum(1 for k in keys if (r := routes.get(k)) is not None and r.left_out)
+
+
+def _held(waypoints, routes: dict) -> list:
+    """What of these waypoints a routed import does not write, for the ledger:
+    each (model, category) with no writable route, as "model|category". A
+    later run whose routes would write one of them does the work again."""
+    return sorted(
+        {
+            f"{k[0] or ''}|{k[1]}"
+            for k in _observation_keys(waypoints)
+            if not _writable(k, routes)
+        }
+    )
+
+
+def _now_writable(held: list, routes: dict) -> bool:
+    return any(
+        _writable((m or None, h), routes) for m, _, h in (x.partition("|") for x in held)
     )
 
 
@@ -249,33 +271,46 @@ def _patrol_waypoints(p: dict) -> list:
     return [w for leg in p["legs"] for w in leg["waypoints"]]
 
 
-def _all_left_out(keys: list, routes: dict) -> bool:
-    return bool(keys) and all(
-        (r := routes.get(k)) is not None and r.left_out for k in keys
-    )
+def _none_writable(keys: list, routes: dict) -> bool:
+    return bool(keys) and not any(_writable(k, routes) for k in keys)
 
 
 def left_out_patrols(
-    bundle: Bundle, routes: dict, skip_without_observations: bool = False
+    bundle: Bundle,
+    routes: dict,
+    skip_without_observations: bool = False,
+    routing: bool | None = None,
 ) -> set:
-    """The patrols the choice of history leaves out, by uuid: those whose
-    every observation has a LEFT_OUT route (preflight's event_type_routes),
-    and, when asked, those with no observation at all. A patrol with one
-    observation to load is loaded, with its track."""
+    """The patrols a routed import does not create, by uuid: those none of
+    whose observations would be written, each being left out by choice (a
+    LEFT_OUT route in preflight's event_type_routes) or without a route; and,
+    when asked, those with no observation at all. A patrol with one
+    observation to write is loaded, with its track.
+
+    routing: whether the import routes at all (several event type sets);
+    taken from the routes when not given. Without routing only the patrols
+    with no observation can be left out."""
+    routing = bool(routes) if routing is None else routing
     out = set()
     for p in bundle.patrols:
         keys = _observation_keys(w for leg in p["legs"] for w in leg["waypoints"])
-        if (skip_without_observations and not keys) or _all_left_out(keys, routes):
+        if (skip_without_observations and not keys) or (
+            routing and _none_writable(keys, routes)
+        ):
             out.add(p["uuid"])
     return out
 
 
-def left_out_incidents(bundle: Bundle, routes: dict) -> set:
-    """The independent incidents whose every observation has a LEFT_OUT route."""
+def left_out_incidents(
+    bundle: Bundle, routes: dict, routing: bool | None = None
+) -> set:
+    """The independent incidents none of whose observations a routed import
+    would write (left_out_patrols)."""
+    routing = bool(routes) if routing is None else routing
     return {
         w["uuid"]
         for w in bundle.incidents
-        if _all_left_out(_observation_keys([w]), routes)
+        if routing and _none_writable(_observation_keys([w]), routes)
     }
 
 
@@ -543,7 +578,9 @@ def _import_incident_batch(api, bundle, batch, ns, resolver, ledger, counts) -> 
             continue
         done.append(w["uuid"])
     routes = resolver.event_type_routes or {}
-    ledger.mark_incidents(done, {w["uuid"]: _left_out_count([w], routes) for w in batch})
+    ledger.mark_incidents(
+        done, {w["uuid"]: _held([w], routes) for w in batch} if routes else None
+    )
     counts["incidents_imported"] += len(done)
     return errors
 
@@ -631,15 +668,15 @@ def _import_one(
             ledger.done(p["uuid"], "locations")
         if "events" in want and "events" not in done:
             _import_events(api, bundle, p, plan, ns, resolver, ledger, counts, known)
-            # how many observations the choice of history held back: a later
-            # run that chooses them opens the stage again (run_import)
-            ledger.done(
-                p["uuid"],
-                "events",
-                left_out=_left_out_count(
-                    _patrol_waypoints(p), resolver.event_type_routes or {}
-                ),
-            )
+            # what a routed import did not write of this patrol: a later run
+            # that would write it opens the stage again (run_import)
+            routes = resolver.event_type_routes or {}
+            held = _held(_patrol_waypoints(p), routes) if routes else []
+            if held:
+                ledger.done(p["uuid"], "events", held=held)
+            else:
+                ledger.done(p["uuid"], "events")
+                ledger.drop_id(p["uuid"], "held")
             ledger.drop_id(p["uuid"], "attached")
             ledger.done(p["uuid"], "reporters")   # written with reported_by, or filled in
         elif "reporters" in want and "reporters" not in done:
@@ -688,21 +725,32 @@ def run_import(
         return result
     incidents = select_incidents(bundle, opts)
     routes = report.event_type_routes
-    gone = left_out_patrols(bundle, routes, opts.skip_patrols_without_observations)
-    gone_incidents = left_out_incidents(bundle, routes)
+    routing = bool(opts.event_type_sets or report.routing)
+
+    def not_written(keys: list) -> None:
+        # of a patrol or incident that is not created: what was left out by
+        # choice, and what no set has an event type for
+        n = _left_out_count(keys, routes)
+        result.counts["observations_left_out"] += n
+        result.counts["observations_unmapped"] += len(keys) - n
+
+    gone = left_out_patrols(
+        bundle, routes, opts.skip_patrols_without_observations, routing
+    )
+    gone_incidents = left_out_incidents(bundle, routes, routing)
     for w in incidents:
         if w["uuid"] in gone_incidents:
             result.counts["incidents_left_out"] += 1
-            result.counts["observations_left_out"] += len(_observation_keys([w]))
+            not_written(_observation_keys([w]))
     incidents = [w for w in incidents if w["uuid"] not in gone_incidents]
-    # an incident done while some of its observations were left out, which
-    # this run's choice would now load: to do again. Its events on the site
+    # an incident done while some of its observations were not written, which
+    # this run's routes would now write: to do again. Its events on the site
     # are kept; the ones held back are added.
-    held = ledger.incidents_left_out()
+    held = ledger.incidents_held()
     again = [
         w["uuid"]
         for w in incidents
-        if held.get(w["uuid"], 0) > _left_out_count([w], routes)
+        if _now_writable(held.get(w["uuid"], []), routes)
     ]
     if again:
         ledger.reopen_incidents(again)
@@ -730,22 +778,18 @@ def run_import(
             # not this load's to write: left out before the blocking findings,
             # which are about what is imported
             result.counts["patrols_left_out"] += 1
-            result.counts["observations_left_out"] += len(
-                _observation_keys(w for leg in p["legs"] for w in leg["waypoints"])
-            )
+            not_written(_observation_keys(_patrol_waypoints(p)))
             continue
         if p["uuid"] in reasons:
             result.skipped[p["uuid"]] = "blocked by " + ", ".join(reasons[p["uuid"]])
             continue
-        # events written while some observations were left out, which this
-        # run's choice would now load: the stage is to do again. The events on
-        # the site are kept (their ids are the same); the ones held back are added.
-        held = ledger.ids(p["uuid"]).get("left_out") or 0
+        # events written while some observations were not, which this run's
+        # routes would now write: the stage is to do again. The events on the
+        # site are kept (their ids are the same); the ones held back are added.
         if (
-            held
-            and "events" in want
+            "events" in want
             and "events" in ledger.stages(p["uuid"])
-            and held > _left_out_count(_patrol_waypoints(p), routes)
+            and _now_writable(ledger.ids(p["uuid"]).get("held") or [], routes)
         ):
             ledger.reopen(p["uuid"], "events", "reporters")
             result.counts["patrols_reopened"] += 1

@@ -412,12 +412,10 @@ def check_permissions(ctx: PreflightContext) -> list:
     # A global permission blocks every patrol; an event category's only the
     # patrols with observations that resolve to its event types.
     affected = {p["uuid"] for p in ctx.bundle.patrols} if missing else set()
-    used = _observed_categories(ctx.bundle)
-    for cat, hkeys in sorted(_event_categories(ctx).items()):
+    for cat, patrols in sorted(_event_categories(ctx).items()):
         if "add" not in (have.get(cat) or []):
             missing.append(f"{cat}: add (event category)")
-            for h in hkeys:
-                affected |= used.get(h, set())
+            affected |= patrols
     if not missing:
         return []
     return [
@@ -959,38 +957,64 @@ def widest_variant(schemas: dict, head: str, polygon=frozenset()) -> str | None:
 
 
 def _event_categories(ctx: PreflightContext) -> dict:
-    """ER event category -> the observed hkeys whose event types it holds."""
+    """ER event category -> the patrols with an observation whose event type
+    it holds. A category that only independent incidents write to is there
+    too, with no patrol."""
     ets = ctx.once(
         "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
     )
-    values: dict = {}  # event type value -> hkeys that resolve to it
+    values: dict = {}  # event type value -> the patrols that write to it
     if ctx.event_type_sets:
-        # several sets: the event types the routes write to, and for a
-        # category a set cannot settle, every type it might be
-        per_set, _, routes = _routes(ctx, ets)
-        for (_, h), r in routes.items():
+        # several sets: only the event types the routes write to, each with
+        # the patrols whose own observations take that route. A type a set
+        # holds and no observation goes to asks for nothing.
+        _, _, routes = _routes(ctx, ets)
+        users = _pair_patrols(ctx.bundle)
+        for pair, r in routes.items():
             if not r.left_out:
-                values.setdefault(r.value, set()).add(h)
-        unsettled = [
-            pair for r in per_set for part in (r[1], r[3]) for pair in part.items()
-        ]
+                values.setdefault(r.value, set()).update(users.get(pair, set()))
     else:
+        used = _observed_categories(ctx.bundle)
         chosen, ambiguous, _, variants = resolve_event_types(
             ctx.bundle, ets, ctx.event_type_prefix
         )
         for h, v in chosen.items():
-            values.setdefault(v, set()).add(h)
-        unsettled = list(ambiguous.items()) + list(variants.items())
-    for h, vs in unsettled:
-        for v in vs:
-            values.setdefault(v, set()).add(h)
+            values.setdefault(v, set()).update(used.get(h, set()))
+        # a category the prefix cannot settle: every type it might be
+        for h, vs in list(ambiguous.items()) + list(variants.items()):
+            for v in vs:
+                values.setdefault(v, set()).update(used.get(h, set()))
     out: dict = {}
     for e in ets:
-        hkeys = values.get((e.get("value") or "").lower())
+        value = (e.get("value") or "").lower()
         cat = e.get("category")
         cat = cat.get("value") if isinstance(cat, dict) else cat
-        if hkeys and cat:
-            out.setdefault(cat, set()).update(hkeys)
+        if value in values and cat:
+            out.setdefault(cat, set()).update(values[value])
+    return out
+
+
+def _pair_patrols(bundle: Bundle) -> dict:
+    """(waypoint's configurable model or None, category hkey) -> the patrols
+    with such an observation. A pair only independent incidents have is there
+    too; it names no patrol."""
+    out: dict = {}
+
+    def add(w, patrol):
+        model = norm_model(w.get("configurable_model_uuid"))
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o.get("category_hkey"):
+                    at = out.setdefault((model, o["category_hkey"]), set())
+                    if patrol:
+                        at.add(patrol)
+
+    for p in bundle.patrols:
+        for leg in p["legs"]:
+            for w in leg["waypoints"]:
+                add(w, p["uuid"])
+    for w in bundle.incidents:
+        add(w, None)
     return out
 
 

@@ -386,20 +386,23 @@ def build_waypoint(
         return None
     model = norm_model(w.get("configurable_model_uuid"))
     routed = bool(resolver.event_type_routes)
-    left_out = []
+    left_out, no_route = [], []
     if routed:
-        # what the load chose to leave out is as if SMART had not recorded it:
-        # the collection is for the observations that remain
+        # what the load chose to leave out is as if SMART had not recorded it,
+        # and so is an observation no set has an event type for: the
+        # collection is for the observations that are written
         kept = []
         for g, o in observations:
             chosen = resolver.event_type_routes.get((model, o["category_hkey"]))
-            if chosen is not None and chosen.left_out:
+            if chosen is None:
+                no_route.append(o["uuid"])
+            elif chosen.left_out:
                 left_out.append(o["uuid"])
             else:
                 kept.append((g, o))
         observations = kept
         if not observations:
-            return WaypointPlan(w["uuid"], None, [], [], [], left_out=left_out)
+            return WaypointPlan(w["uuid"], None, [], [], no_route, left_out=left_out)
     base: dict = {"time": w.get("time") or fallback_time}
     if base["time"]:
         # The events API shows sort_at as updated_at and orders the feed by
@@ -428,7 +431,7 @@ def build_waypoint(
             "title": f"SMART {'incident' if incident else 'waypoint'} {w.get('id') or w['uuid']}",
             "event_details": {"smart_": dict(smart)},
         }
-    events, unmapped, own_files, polygons_dropped, routes = [], [], {}, [], []
+    events, unmapped, own_files, polygons_dropped, routes = [], no_route, {}, [], []
     for g, o in observations:
         if routed:
             chosen = resolver.event_type_routes.get((model, o["category_hkey"]))

@@ -111,25 +111,26 @@ class ImportLedger:
                 e["attached"].append(event_id)
                 self._save()
 
-    def mark_incidents(
-        self, incident_uuids: list, left_out: dict | None = None
-    ) -> None:
+    def mark_incidents(self, incident_uuids: list, held: dict | None = None) -> None:
         """Several at once: one write of the file, not one per incident.
-        left_out: {incident uuid: how many of its observations the run's
-        choice of history left out}, kept so a later run can tell."""
+        held: {incident uuid: what of it the run did not write} (the import's
+        held-back keys), kept so a later run that would write it can tell."""
         with self._lock:
             for u in incident_uuids:
-                n = (left_out or {}).get(u)
-                self._incidents()[u] = {"done": True, **({"left_out": n} if n else {})}
+                h = (held or {}).get(u)
+                self._incidents()[u] = {
+                    "done": True,
+                    **({"held": list(h)} if h else {}),
+                }
             self._save()
 
-    def incidents_left_out(self) -> dict:
-        """{incident uuid: observations left out} of the incidents done."""
+    def incidents_held(self) -> dict:
+        """{incident uuid: its held-back keys} of the incidents done."""
         with self._lock:
             return {
-                u: e["left_out"]
+                u: list(e["held"])
                 for u, e in self._site.get("incidents", {}).items()
-                if e.get("done") and e.get("left_out")
+                if e.get("done") and e.get("held")
             }
 
     def reopen_incidents(self, incident_uuids: list) -> None:
