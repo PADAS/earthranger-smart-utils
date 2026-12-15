@@ -1514,3 +1514,24 @@ def test_choosing_what_was_held_back_loads_it_even_when_as_much_is_now_left_out(
     assert r.exit_code == 0 and not r.failed
     total = sum(hs.count(a) for hs in by_patrol.values())
     assert _types_of(api, "base_")[f"base_{category_path(a)}"] == total
+
+
+def test_what_a_routed_run_held_back_is_loaded_by_a_later_run_with_one_prefix(tmp_path):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = Counter(h for hs in _obs_by_patrol(b).values() for h in hs)
+    a, n = cats.most_common(1)[0]
+    api = FakeAPI(b, event_types=_types(b))
+    held = (EventTypeSet(None, "smart-ca-import", frozenset({a})),)
+    r1 = _run_sets(api, b, tmp_path, held)
+    assert r1.exit_code == 0 and r1.counts["observations_left_out"] >= n
+    of_a = f"smart-ca-import_{category_path(a)}"
+    assert _types_of(api, "smart-ca-import_")[of_a] == 0
+    # the same site and ledger, now with the one prefix and nothing left out
+    r2 = _run(api, b, tmp_path, event_type_prefix="smart-ca-import")
+    assert r2.exit_code == 0 and not r2.failed
+    assert _types_of(api, "smart-ca-import_")[of_a] == n and r2.counts["patrols_reopened"]
+    r3 = _run(api, b, tmp_path, event_type_prefix="smart-ca-import")
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts

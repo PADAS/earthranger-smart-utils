@@ -261,10 +261,14 @@ def _held(waypoints, routes: dict) -> list:
     )
 
 
-def _now_writable(held: list, routes: dict) -> bool:
-    return any(
-        _writable((m or None, h), routes) for m, _, h in (x.partition("|") for x in held)
-    )
+def _now_writable(held: list, routes: dict, routing: bool, event_types: dict) -> bool:
+    """Whether this run would write any of what an earlier, routed run held
+    back: by its routes, or, for a run with the one prefix, by that prefix's
+    event type for the category."""
+    pairs = [(m or None, h) for m, _, h in (x.partition("|") for x in held)]
+    if routing:
+        return any(_writable(k, routes) for k in pairs)
+    return any(h in event_types for _, h in pairs)
 
 
 def _patrol_waypoints(p: dict) -> list:
@@ -750,7 +754,9 @@ def run_import(
     again = [
         w["uuid"]
         for w in incidents
-        if _now_writable(held.get(w["uuid"], []), routes)
+        if _now_writable(
+            held.get(w["uuid"], []), routes, routing, report.event_types_map
+        )
     ]
     if again:
         ledger.reopen_incidents(again)
@@ -789,7 +795,12 @@ def run_import(
         if (
             "events" in want
             and "events" in ledger.stages(p["uuid"])
-            and _now_writable(ledger.ids(p["uuid"]).get("held") or [], routes)
+            and _now_writable(
+                ledger.ids(p["uuid"]).get("held") or [],
+                routes,
+                routing,
+                report.event_types_map,
+            )
         ):
             ledger.reopen(p["uuid"], "events", "reporters")
             result.counts["patrols_reopened"] += 1
