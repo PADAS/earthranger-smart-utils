@@ -1804,6 +1804,22 @@ it writes nothing new.</p>
 <td>which data model push to import against when several match (see patrol-preflight)</td>
 </tr>
 <tr>
+<td><code>--event-type-set [CM_UUID=]PREFIX</code></td>
+<td>a set of event types to route observations across: <code>PREFIX</code> for the base data model, <code>CM_UUID=PREFIX</code> for a configurable model. Repeatable; in place of <code>--event-type-prefix</code> (see patrol-preflight, Several event type sets)</td>
+</tr>
+<tr>
+<td><code>--skip-model CM_UUID</code></td>
+<td>with <code>--event-type-set</code>: leave out the observations whose waypoint names this configurable model. Repeatable</td>
+</tr>
+<tr>
+<td><code>--skip-category [CM_UUID=]HKEY</code></td>
+<td>with <code>--event-type-set</code>: leave out the observations bound for this category of a set; <code>HKEY</code> alone is the base data model's. Repeatable</td>
+</tr>
+<tr>
+<td><code>--skip-patrols-without-observations</code></td>
+<td>do not import the patrols that have no observation</td>
+</tr>
+<tr>
 <td><code>--event-type-version v1\|v2</code></td>
 <td>event type API version (default <code>earthranger.event_type_version</code>, v2)</td>
 </tr>
@@ -1870,6 +1886,10 @@ it writes nothing new.</p>
 - Each leader gets one source, <code>smart:&lt;member uuid&gt;</code> from provider <code>smart_patrol_import</code>, assigned to their subject for each leg day.
 - Every track vertex becomes an observation at its recorded time. A track SMART stored without times has its vertices spread evenly across the day, and the segment records <code>track_times: interpolated</code>.</p>
 <p><strong>Retired staff.</strong> das accepts only active rangers on a segment. The import reactivates retired members for the run and retires them again when it ends. If a run is interrupted, the next run finishes the retirement, because the ledger records who was reactivated.</p>
+<p><strong>Several event type sets.</strong> With <code>--event-type-set</code>, each observation's event is of the type its route gives (see <a href="../patrol-preflight/#several-event-type-sets">patrol-preflight</a>). The event's SMART details carry <code>event_type_route</code>: <code>waypoint_model</code>, <code>category</code> or <code>base</code>. The summary counts the events by rule (<code>events_route_waypoint_model</code>, <code>events_route_category</code>, <code>events_route_base</code>), and an observation with no route under <code>observations_unmapped</code>. With or without the option, an event whose waypoint names a configurable model carries it as <code>configurable_model_uuid</code> in its SMART details. Events a previous run created are not moved to another type.</p>
+<p><strong>What is not written.</strong> With <code>--skip-model</code> or <code>--skip-category</code>, an observation that is left out has no event. Neither has an observation that no set has an event type for, which preflight reports as a warning when the base data model's set is not given. A waypoint's collection is for the observations that are written. A patrol none of whose observations is written is not created and its track is not imported; the same holds for an independent incident, and with <code>--skip-patrols-without-observations</code> for a patrol that has no observation. The summary counts <code>observations_left_out</code> (by choice), <code>observations_unmapped</code> (no event type), <code>patrols_left_out</code> and <code>incidents_left_out</code>. What a previous run created stays on the site.</p>
+<p><strong>A later run.</strong> The ledger keeps, for each patrol and incident, which models' categories were not written. A later run with the same ledger whose sets would write any of them, because a model or category is no longer skipped, a set was added, or the run uses the one <code>--event-type-prefix</code> that has their event types, writes those patrols and incidents again (<code>patrols_reopened</code>, <code>incidents_reopened</code>). Their events already on the site are kept, and only the ones held back are added.</p>
+<p><strong>Which set has a category.</strong> A configurable model's set has a category when it holds an active event type for it. An inactive type there, such as one a push with history made for a category outside the model, does not take observations from the base data model's set.</p>
 <h2 id="speed">Speed<a class="headerlink" href="#speed" title="Permanent link">&para;</a></h2>
 <p>The import runs in two phases. The first creates every patrol with its
 events and photos; the second posts every patrol's tracks. A patrol whose

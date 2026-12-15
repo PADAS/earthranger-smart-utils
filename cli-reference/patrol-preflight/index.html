@@ -1178,6 +1178,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#several-event-type-sets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several event type sets
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1670,6 +1681,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#several-event-type-sets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several event type sets
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1777,6 +1799,18 @@ Every finding comes with the exact fix.</p>
 <td>which data model push to import against when several match (see Event types)</td>
 </tr>
 <tr>
+<td><code>--event-type-set [CM_UUID=]PREFIX</code></td>
+<td>a set of event types to route observations across: <code>PREFIX</code> for the base data model, <code>CM_UUID=PREFIX</code> for a configurable model. Repeatable; in place of <code>--event-type-prefix</code> (see Several event type sets)</td>
+</tr>
+<tr>
+<td><code>--skip-model CM_UUID</code></td>
+<td>with <code>--event-type-set</code>: leave out the observations whose waypoint names this configurable model. Repeatable</td>
+</tr>
+<tr>
+<td><code>--skip-category [CM_UUID=]HKEY</code></td>
+<td>with <code>--event-type-set</code>: leave out the observations bound for this category of a set; <code>HKEY</code> alone is the base data model's. Repeatable</td>
+</tr>
+<tr>
 <td><code>--event-type-version v1\|v2</code></td>
 <td>event type API version (default <code>earthranger.event_type_version</code>, v2)</td>
 </tr>
@@ -1855,6 +1889,18 @@ the other checks still run.</p>
 <td>blocking / warning</td>
 <td>every SMART category with observations has exactly one event type, active preferred; an inactive match is a warning</td>
 <td>push the data model, or pass <code>--event-type-prefix</code>; see Event types for the other causes</td>
+</tr>
+<tr>
+<td><code>observations_without_route</code></td>
+<td>warning</td>
+<td>with <code>--event-type-set</code> and no base data model's set: observations that no set has an event type for</td>
+<td>they are left out; add the base data model's set to import them</td>
+</tr>
+<tr>
+<td><code>observations_of_unloaded_model</code></td>
+<td>warning</td>
+<td>with <code>--event-type-set</code>: observations whose waypoint names a configurable model that is not among the sets</td>
+<td>nothing if intended; they go by category or to the base data model</td>
 </tr>
 <tr>
 <td><code>leg_span</code></td>
@@ -1938,6 +1984,47 @@ path that happens to end the same way is never matched. When a site holds
 more than one push for the same categories, the match is ambiguous and
 blocks those patrols; pass <code>--event-type-prefix</code> with the push to import
 against. The resolved mapping is what <code>import-patrols</code> will use.</p>
+<h2 id="several-event-type-sets">Several event type sets<a class="headerlink" href="#several-event-type-sets" title="Permanent link">&para;</a></h2>
+<p>A site can hold several sets of event types for one conservation area: the
+base data model's, and one for each configurable model pushed into a set of
+its own. SMART 8 records on each waypoint the configurable model that
+recorded it, and the bundle carries it (<code>configurable_model_uuid</code>). Name the
+sets with <code>--event-type-set</code>, once each, and every observation goes to the
+set of the model it belongs to:</p>
+<ol>
+<li>the waypoint names a configurable model, one of the sets is that model's,
+   and it has an event type for the observation's category;</li>
+<li>otherwise exactly one configurable model's set has an event type for the
+   category;</li>
+<li>otherwise the base data model's set has one.</li>
+</ol>
+<p>A category that two or more of the configurable models have is not given to
+either without the waypoint's word: it goes to the base data model. A
+waypoint whose model is not among the sets counts as naming none, and the
+report says how many observations that is (<code>observations_of_unloaded_model</code>).
+Waypoints recorded before SMART 8, and every waypoint of a bundle exported
+before the bundle carried the model, name none.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>er-smart-sync<span class="w"> </span>patrol-preflight<span class="w"> </span>--bundle<span class="w"> </span>./bundle<span class="w"> </span>--config<span class="w"> </span>sync.yaml<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--event-type-set<span class="w"> </span>smart-ca-import<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--event-type-set<span class="w"> </span>6f1c0e9a-2b7d-4c55-9d0e-3a4b5c6d7e8f<span class="o">=</span>herders
+</code></pre></div>
+<p>Each set is resolved as a single one is: one exact match, or the widest
+variant. With the base data model's set among them, a category that still has
+no event type is blocking, as it is for one set. Without it, the observations
+are left out of the import and the report counts them
+(<code>observations_without_route</code>).</p>
+<p><strong>Choosing what is imported.</strong> Where an observation goes and whether it is
+imported are separate choices. <code>--skip-model</code> leaves out the observations of
+the waypoints that name a model: they are not routed elsewhere. <code>--skip-category</code>
+leaves out the observations the rule sends to one category of one set; the
+event type stays on the site. <code>import-patrols</code> does not create a patrol whose
+every observation is left out, nor its track, and likewise an independent
+incident. Neither option raises a finding.</p>
+<p>The text report ends with the number of observations each rule sent to each
+set, and how many are left out by choice. <code>--json</code> adds <code>routing</code> (those counts, the observations without an event
+type, those left out by choice, and the models that are not among the sets) and <code>event_type_routes</code>
+(the event type for each waypoint model and category). <code>event_types_map</code> is
+then empty, and <code>event_type_variants</code> is keyed by event type.</p>
 <p>A blocking finding that names no patrols, such as a timezone mismatch or a
 check that could not run, blocks every patrol. A missing event-category
 permission blocks only the patrols whose observations use that category.</p>
