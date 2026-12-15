@@ -12,6 +12,15 @@ from dataclasses import asdict, dataclass, field
 
 from .bundle import Bundle
 from .choices import _fetch_existing, sanitize_choice_value
+from .event_type_routes import (
+    BASE,
+    CATEGORY,
+    LEFT_OUT,
+    RULES,
+    WAYPOINT_MODEL,
+    norm_model,
+    route,
+)
 from .smart_to_er_patrol_schema import (
     CHOICE_FIELD_CLASS,
     CHOICE_FIELD_MANDATE,
@@ -69,6 +78,11 @@ class PreflightContext:
     timezone: str | None = None
     event_type_prefix: str | None = None
     event_type_version: str = "v2"
+    # the site's sets of event types to route observations across (an
+    # event_type_routes.EventTypeSet each); empty: one set, event_type_prefix
+    event_type_sets: tuple = ()
+    # configurable models whose waypoints' observations are not imported
+    skip_models: tuple = ()
     cache: dict = field(default_factory=dict)
 
     def once(self, key: str, fn):
@@ -90,6 +104,13 @@ class PreflightReport:
     # category hkey -> its variant event types on the site, for the categories
     # whose event type (in event_types_map) was chosen among them
     event_type_variants: dict = field(default_factory=dict)
+    # With event type sets: (waypoint's model or None, category hkey) -> the
+    # Route import-patrols will use. event_types_map is then empty, and
+    # event_type_variants is keyed by the chosen event type, not the category.
+    event_type_routes: dict = field(default_factory=dict)
+    # With event type sets: how many observations each rule sent to each set,
+    # how many have no route, and those of models that are not among the sets
+    routing: dict = field(default_factory=dict)
 
     @property
     def blocking(self) -> list:
@@ -279,13 +300,22 @@ def run_preflight(
     event_type_prefix=None,
     event_type_version="v2",
     checks=None,
+    event_type_sets=None,
+    skip_models=(),
 ) -> PreflightReport:
+    if event_type_sets and event_type_prefix:
+        raise ValueError(
+            "give event_type_sets or event_type_prefix, not both: a set names "
+            "its own prefix"
+        )
     ctx = PreflightContext(
         api=api,
         bundle=bundle,
         timezone=timezone,
         event_type_prefix=event_type_prefix,
         event_type_version=event_type_version,
+        event_type_sets=tuple(event_type_sets or ()),
+        skip_models=tuple(skip_models or ()),
     )
     findings: list = []
     for check in checks if checks is not None else ALL_CHECKS:
@@ -314,6 +344,8 @@ def run_preflight(
         event_types_map=dict(ctx.cache.get("event_types_map") or {}),
         polygon_event_types=set(ctx.cache.get("polygon_event_types") or ()),
         event_type_variants=dict(ctx.cache.get("event_type_variants") or {}),
+        event_type_routes=dict(ctx.cache.get("event_type_routes") or {}),
+        routing=dict(ctx.cache.get("routing") or {}),
         findings=findings,
         context={
             "conservation_area": {
@@ -380,12 +412,10 @@ def check_permissions(ctx: PreflightContext) -> list:
     # A global permission blocks every patrol; an event category's only the
     # patrols with observations that resolve to its event types.
     affected = {p["uuid"] for p in ctx.bundle.patrols} if missing else set()
-    used = _observed_categories(ctx.bundle)
-    for cat, hkeys in sorted(_event_categories(ctx).items()):
+    for cat, patrols in sorted(_event_categories(ctx).items()):
         if "add" not in (have.get(cat) or []):
             missing.append(f"{cat}: add (event category)")
-            for h in hkeys:
-                affected |= used.get(h, set())
+            affected |= patrols
     if not missing:
         return []
     return [
@@ -927,51 +957,80 @@ def widest_variant(schemas: dict, head: str, polygon=frozenset()) -> str | None:
 
 
 def _event_categories(ctx: PreflightContext) -> dict:
-    """ER event category -> the observed hkeys whose event types it holds."""
+    """ER event category -> the patrols with an observation whose event type
+    it holds. A category that only independent incidents write to is there
+    too, with no patrol."""
     ets = ctx.once(
         "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
     )
-    chosen, ambiguous, _, variants = resolve_event_types(
-        ctx.bundle, ets, ctx.event_type_prefix
-    )
-    values: dict = {}  # event type value -> hkeys that resolve to it
-    for h, v in chosen.items():
-        values.setdefault(v, set()).add(h)
-    for h, vs in list(ambiguous.items()) + list(variants.items()):
-        for v in vs:
-            values.setdefault(v, set()).add(h)
+    values: dict = {}  # event type value -> the patrols that write to it
+    if ctx.event_type_sets:
+        # several sets: only the event types the routes write to, each with
+        # the patrols whose own observations take that route. A type a set
+        # holds and no observation goes to asks for nothing.
+        _, _, routes = _routes(ctx, ets)
+        users = _pair_patrols(ctx.bundle)
+        for pair, r in routes.items():
+            if not r.left_out:
+                values.setdefault(r.value, set()).update(users.get(pair, set()))
+    else:
+        used = _observed_categories(ctx.bundle)
+        chosen, ambiguous, _, variants = resolve_event_types(
+            ctx.bundle, ets, ctx.event_type_prefix
+        )
+        for h, v in chosen.items():
+            values.setdefault(v, set()).update(used.get(h, set()))
+        # a category the prefix cannot settle: every type it might be
+        for h, vs in list(ambiguous.items()) + list(variants.items()):
+            for v in vs:
+                values.setdefault(v, set()).update(used.get(h, set()))
     out: dict = {}
     for e in ets:
-        hkeys = values.get((e.get("value") or "").lower())
+        value = (e.get("value") or "").lower()
         cat = e.get("category")
         cat = cat.get("value") if isinstance(cat, dict) else cat
-        if hkeys and cat:
-            out.setdefault(cat, set()).update(hkeys)
+        if value in values and cat:
+            out.setdefault(cat, set()).update(values[value])
     return out
 
 
-def check_event_types(ctx: PreflightContext) -> list:
-    ets = ctx.once(
-        "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
-    )
+def _pair_patrols(bundle: Bundle) -> dict:
+    """(waypoint's configurable model or None, category hkey) -> the patrols
+    with such an observation. A pair only independent incidents have is there
+    too; it names no patrol."""
+    out: dict = {}
+
+    def add(w, patrol):
+        model = norm_model(w.get("configurable_model_uuid"))
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o.get("category_hkey"):
+                    at = out.setdefault((model, o["category_hkey"]), set())
+                    if patrol:
+                        at.add(patrol)
+
+    for p in bundle.patrols:
+        for leg in p["legs"]:
+            for w in leg["waypoints"]:
+                add(w, p["uuid"])
+    for w in bundle.incidents:
+        add(w, None)
+    return out
+
+
+def _resolve_set(ctx: PreflightContext, ets: list, prefix, polygon_values: set):
+    """One set's event type for each observed category: resolve_event_types,
+    then the widest variant for a category that has one event type per form.
+
+    Returns (chosen, ambiguous, unmatched, variants, widened); widened is
+    {hkey: its variant types} for the categories chosen among variants."""
     chosen, ambiguous, unmatched, variants = resolve_event_types(
-        ctx.bundle, ets, ctx.event_type_prefix
+        ctx.bundle, ets, prefix
     )
-    ctx.cache["event_types_map"] = chosen
-    # A category with only variant event types (one per form of a configurable
-    # model): its observations go to the widest variant, when there is one
-    polygon_values = {
-        e["value"].lower()
-        for e in ets
-        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
-    }
     displays = _displays(ets)
     widened: dict = {}
     for hkey, values in sorted(variants.items()):
-        heads = {
-            variant_head(hkey, v, displays.get(v), ctx.event_type_prefix)
-            for v in values
-        }
+        heads = {variant_head(hkey, v, displays.get(v), prefix) for v in values}
         if len(heads) != 1 or None in heads:
             continue  # a display does not confirm the form: not ours to choose
         schemas = {
@@ -986,13 +1045,208 @@ def check_event_types(ctx: PreflightContext) -> list:
             chosen[hkey] = target
             widened[hkey] = list(values)
     variants = {h: v for h, v in variants.items() if h not in widened}
-    ctx.cache["event_type_variants"] = widened
-    polygon_types = {v for v in chosen.values() if v.lower() in polygon_values}
-    ctx.cache["polygon_event_types"] = polygon_types
+    return chosen, ambiguous, unmatched, variants, widened
+
+
+def _polygon_values(ets: list) -> set:
+    return {
+        e["value"].lower()
+        for e in ets
+        if e.get("value") and e.get("geometry_type") == POLYGON_GEOMETRY
+    }
+
+
+def _routes(ctx: PreflightContext, ets: list) -> tuple:
+    """Several event type sets: (each set resolved, the observed pairs, the
+    route of each pair). Worked out once for the checks that need it."""
+
+    def work():
+        polygon = _polygon_values(ets)
+        sets = ctx.event_type_sets
+        per_set = [_resolve_set(ctx, ets, s.prefix, polygon) for s in sets]
+        pairs = _observed_pairs(ctx.bundle)
+        # A configurable model's set has a category when it holds an active
+        # event type for it. A push of that model with history creates
+        # inactive types for the observed categories outside the model; those
+        # are not the model's, and must not take observations from the base
+        # data model's set. The base set's inactive types (parents, retired
+        # categories) do hold their history.
+        inactive = {
+            e["value"].lower()
+            for e in ets
+            if e.get("value") and e.get("is_active") is False
+        }
+        has = [
+            r[0]
+            if s.model is None
+            else {h: v for h, v in r[0].items() if v not in inactive}
+            for s, r in zip(sets, per_set, strict=True)
+        ]
+        return per_set, pairs, route(pairs, sets, has, ctx.skip_models)
+
+    return ctx.once("routes", work)
+
+
+def _observed_pairs(bundle: Bundle) -> dict:
+    """(waypoint's configurable model or None, category hkey) -> how many
+    observations. A bundle written before waypoints named their model has
+    none: every pair's model is None."""
+    out: dict = {}
+    for w in bundle.waypoints():
+        model = norm_model(w.get("configurable_model_uuid"))
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o.get("category_hkey"):
+                    key = (model, o["category_hkey"])
+                    out[key] = out.get(key, 0) + 1
+    return out
+
+
+def _routing_summary(sets, pairs: dict, routes: dict) -> dict:
+    loaded = {norm_model(s.model) for s in sets}
+    rows = [
+        {"model": s.model, "prefix": s.prefix, **{r: 0 for r in RULES}, LEFT_OUT: 0}
+        for s in sets
+    ]
+    unloaded: dict = {}
+    skipped: dict = {}
+    without = left_out = 0
+    for (model, hkey), n in pairs.items():
+        r = routes.get((model, hkey))
+        if r is None:
+            without += n
+        elif r.left_out:
+            left_out += n
+            if r.set_index < 0:  # its model is skipped
+                skipped[model] = skipped.get(model, 0) + n
+                continue
+            rows[r.set_index][LEFT_OUT] += n
+        else:
+            rows[r.set_index][r.rule] += n
+        if model is not None and model not in loaded:
+            u = unloaded.setdefault(
+                model,
+                {"model": model, "observations": 0, CATEGORY: 0, BASE: 0}
+                | {"without_route": 0, LEFT_OUT: 0},
+            )
+            u["observations"] += n
+            u[r.rule if r else "without_route"] += n
+    return {
+        "sets": rows,
+        "without_route": without,
+        LEFT_OUT: left_out,
+        "left_out_models": [
+            {"model": m, "observations": skipped[m]} for m in sorted(skipped)
+        ],
+        "unloaded_models": [unloaded[m] for m in sorted(unloaded)],
+    }
+
+
+def check_event_types(ctx: PreflightContext) -> list:
+    ets = ctx.once(
+        "event_types", lambda: ctx.api.list_event_types(ctx.event_type_version)
+    )
+    polygon_values = _polygon_values(ets)
     used = _observed_categories(ctx.bundle)
     out = []
-    # category -> its observations that recorded a polygon; and, for the
-    # categories whose type is a polygon type, those that did not, by reason
+    sets = ctx.event_type_sets
+    if sets:
+        # several sets of event types: each observation goes to the set of the
+        # model it belongs to (event_type_routes)
+        per_set, pairs, routes = _routes(ctx, ets)
+        summary = _routing_summary(sets, pairs, routes)
+        ctx.cache["event_type_routes"] = routes
+        ctx.cache["routing"] = summary
+        ctx.cache["event_types_map"] = {}
+        # (category, event type) for every route in use
+        chosen_pairs = sorted(
+            {(h, r.value) for (_, h), r in routes.items() if not r.left_out}
+        )
+        widened_pairs = {
+            (h, r.value): per_set[r.set_index][4][h]
+            for (_, h), r in routes.items()
+            if not r.left_out and h in per_set[r.set_index][4]
+        }
+        ctx.cache["event_type_variants"] = {
+            v: list(values) for (_, v), values in widened_pairs.items()
+        }
+        without = {h for (m, h) in pairs if (m, h) not in routes}
+        base = next(
+            (r for s, r in zip(sets, per_set, strict=True) if s.model is None), None
+        )
+        # with a base data model, a category still without a route is one the
+        # base set lacks: the findings a single set gives. Without one, the
+        # observations are left out and the import goes on.
+        ambiguous = {h: v for h, v in (base[1] if base else {}).items() if h in without}
+        unmatched = [h for h in (base[2] if base else []) if h in without]
+        variants = {h: v for h, v in (base[3] if base else {}).items() if h in without}
+        if without and not base:
+            counts = {
+                h: sum(
+                    n for (m, c), n in pairs.items() if c == h and (m, c) not in routes
+                )
+                for h in without
+            }
+            out.append(
+                Finding.of(
+                    "observations_without_route",
+                    WARNING,
+                    f"{sum(counts.values())} observation(s) have no event type "
+                    "among the event type sets given, and the base data model is "
+                    "not one of them",
+                    "They are left out of the import. An observation goes to the "
+                    "set of the configurable model its waypoint names, else to "
+                    "the only configurable model's set that has its category, "
+                    "else to the base data model's set. To import these, push "
+                    "the base data model and add its set (--event-type-set "
+                    "<prefix>).",
+                    [f"{h}: {n}" for h, n in sorted(counts.items())],
+                    affected=set().union(*[used.get(h, set()) for h in without]),
+                )
+            )
+        if summary["unloaded_models"]:
+            out.append(
+                Finding.of(
+                    "observations_of_unloaded_model",
+                    WARNING,
+                    f"{sum(u['observations'] for u in summary['unloaded_models'])} "
+                    "observation(s) were recorded with a configurable model that "
+                    "is not among the event type sets given",
+                    "Nothing to do if that is intended: each goes to the only "
+                    "configurable model's set that has its category, else to the "
+                    "base data model's set. To record them against their own "
+                    "model, push that model and add its set (--event-type-set "
+                    "<cm uuid>=<prefix>).",
+                    [
+                        f"{u['model']}: {u['observations']} observation(s) "
+                        f"({u[CATEGORY]} by category, {u[BASE]} to the base data "
+                        f"model, {u['without_route']} without an event type)"
+                        for u in summary["unloaded_models"]
+                    ],
+                )
+            )
+
+        def etype_of(w, o):
+            r = routes.get(
+                (norm_model(w.get("configurable_model_uuid")), o["category_hkey"])
+            )
+            return r.value if r else None
+    else:
+        chosen, ambiguous, unmatched, variants, widened = _resolve_set(
+            ctx, ets, ctx.event_type_prefix, polygon_values
+        )
+        ctx.cache["event_types_map"] = chosen
+        ctx.cache["event_type_variants"] = widened
+        chosen_pairs = sorted(chosen.items())
+        widened_pairs = {(h, chosen[h]): v for h, v in widened.items()}
+
+        def etype_of(w, o):
+            return chosen.get(o["category_hkey"])
+
+    polygon_types = {v for _, v in chosen_pairs if v.lower() in polygon_values}
+    ctx.cache["polygon_event_types"] = polygon_types
+    # (category, its event type) -> the observations that recorded a polygon;
+    # and, where the type is a polygon type, those that did not, by reason
     drawn: dict = {}
     fallbacks: dict = {}
     for w in ctx.bundle.waypoints():
@@ -1001,22 +1255,23 @@ def check_event_types(ctx: PreflightContext) -> list:
                 h = o.get("category_hkey")
                 if not h:
                     continue
+                key = (h, etype_of(w, o))
                 if has_polygon(o):
-                    drawn[h] = drawn.get(h, 0) + 1
-                elif chosen.get(h) in polygon_types:
-                    by_reason = fallbacks.setdefault(h, {})
+                    drawn[key] = drawn.get(key, 0) + 1
+                elif key[1] in polygon_types:
+                    by_reason = fallbacks.setdefault(key, {})
                     reason = synthetic_reason(o)
                     by_reason[reason] = by_reason.get(reason, 0) + 1
     if fallbacks:
         total = sum(n for r in fallbacks.values() for n in r.values())
         bad = sum(r.get(NOT_A_POLYGON, 0) for r in fallbacks.values())
 
-        def line(h):
-            r = fallbacks[h]
+        def line(key):
+            r = fallbacks[key]
             parts = [f"{sum(r.values()) - r.get(NOT_A_POLYGON, 0)} with a point only"]
             if r.get(NOT_A_POLYGON):
                 parts.append(f"{r[NOT_A_POLYGON]} whose SMART shape was not a polygon")
-            return f"{h}: {chosen[h]} ({', '.join(parts)})"
+            return f"{key[0]}: {key[1]} ({', '.join(parts)})"
 
         out.append(
             Finding.of(
@@ -1037,12 +1292,12 @@ def check_event_types(ctx: PreflightContext) -> list:
                 "details keep the waypoint's position and the reason. An "
                 "observation with no position either is imported with no "
                 "geometry.",
-                [line(h) for h in sorted(fallbacks)],
-                affected=set().union(*[used.get(h, set()) for h in fallbacks]),
+                [line(key) for key in sorted(fallbacks)],
+                affected=set().union(*[used.get(h, set()) for h, _ in fallbacks]),
             )
         )
     left_out = {
-        h: n for h, n in drawn.items() if h in chosen and chosen[h] not in polygon_types
+        key: n for key, n in drawn.items() if key[1] and key[1] not in polygon_types
     }
     if left_out:
         out.append(
@@ -1057,8 +1312,8 @@ def check_event_types(ctx: PreflightContext) -> list:
                 "polygon type before importing: re-run datamodel so that it "
                 "updates the event types (it creates the type as a polygon "
                 "type on a site that does not have it yet).",
-                [f"{h}: {chosen[h]} ({n})" for h, n in sorted(left_out.items())],
-                affected=set().union(*[used.get(h, set()) for h in left_out]),
+                [f"{h}: {v} ({n})" for (h, v), n in sorted(left_out.items())],
+                affected=set().union(*[used.get(h, set()) for h, _ in left_out]),
             )
         )
     if unmatched:
@@ -1107,7 +1362,7 @@ def check_event_types(ctx: PreflightContext) -> list:
         for e in ets
         if e.get("value") and not e.get("is_active", True)
     }
-    retired = {h: v for h, v in chosen.items() if v in inactive}
+    retired = [(h, v) for h, v in chosen_pairs if v in inactive]
     if retired:
         out.append(
             Finding.of(
@@ -1118,16 +1373,16 @@ def check_event_types(ctx: PreflightContext) -> list:
                 "Nothing to do: their events import against the inactive type, "
                 "which ER does not offer for new reports. Activate the type in "
                 "EarthRanger admin > Event types if rangers should keep using it.",
-                [f"{h}: {v}" for h, v in sorted(retired.items())],
-                affected=set().union(*[used[h] for h in retired]),
+                [f"{h}: {v}" for h, v in retired],
+                affected=set().union(*[used[h] for h, _ in retired]),
             )
         )
-    if widened:
+    if widened_pairs:
         out.append(
             Finding.of(
                 "event_types",
                 WARNING,
-                f"{len(widened)} observed categor(ies) have one event type per "
+                f"{len(widened_pairs)} observed categor(ies) have one event type per "
                 "form of the configurable model; their observations go to the "
                 "widest one",
                 "Nothing to do. SMART does not record which form an observation "
@@ -1137,10 +1392,10 @@ def check_event_types(ctx: PreflightContext) -> list:
                 "so no value is hidden. The event's details list the types it "
                 "was chosen from (smart_.event_type_chosen_from).",
                 [
-                    f"{h}: {chosen[h]} (chosen from {', '.join(v)})"
-                    for h, v in sorted(widened.items())
+                    f"{h}: {value} (chosen from {', '.join(v)})"
+                    for (h, value), v in sorted(widened_pairs.items())
                 ],
-                affected=set().union(*[used[h] for h in widened]),
+                affected=set().union(*[used[h] for h, _ in widened_pairs]),
             )
         )
     if variants:
@@ -1253,6 +1508,19 @@ def render_text(report: PreflightReport) -> str:
     ]
     lines += _section("BLOCKING", report.blocking)
     lines += _section("WARNING", report.warnings)
+    if report.routing:
+        lines.append("Observations by event type set:")
+        for row in report.routing["sets"]:
+            lines.append(
+                f"  {row['prefix']} ({row['model'] or 'base data model'}): "
+                f"{row[WAYPOINT_MODEL]} by the waypoint's model, "
+                f"{row[CATEGORY]} by category, {row[BASE]} as the base data model"
+            )
+        lines += [
+            f"  without an event type: {report.routing['without_route']}",
+            f"  left out by choice: {report.routing[LEFT_OUT]}",
+            "",
+        ]
     if report.blocking and len(report.blocked_patrols) >= report.context.get(
         "patrols", 0
     ):
@@ -1284,6 +1552,26 @@ def render_json(report: PreflightReport) -> str:
             "event_types_map": report.event_types_map,
             "polygon_event_types": sorted(report.polygon_event_types),
             "event_type_variants": report.event_type_variants,
+            **(
+                {
+                    "event_type_routes": [
+                        {
+                            "model": model,
+                            "category": hkey,
+                            "event_type": r.value,
+                            "set": r.set_index,
+                            "rule": r.rule,
+                        }
+                        for (model, hkey), r in sorted(
+                            report.event_type_routes.items(),
+                            key=lambda kv: (kv[0][0] or "", kv[0][1]),
+                        )
+                    ],
+                    "routing": report.routing,
+                }
+                if report.routing
+                else {}
+            ),
         },
         indent=1,
         ensure_ascii=False,

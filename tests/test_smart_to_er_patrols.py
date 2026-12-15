@@ -827,3 +827,134 @@ def test_an_event_of_a_type_chosen_among_variants_says_so():
         for e in marked
     )
     assert all(e in marked for e in events if e["event_type"] == "type_0")
+
+
+# ── several event type sets: each observation takes its route ────────────
+
+
+def _routed_waypoint(b):
+    from er_smart_sync.event_type_routes import Route
+
+    w = next(
+        w
+        for w in _wps(b)
+        if len(
+            {
+                o["category_hkey"]
+                for g in w["observation_groups"]
+                for o in g["observations"]
+            }
+        )
+        > 1
+    )
+    w = {**w, "configurable_model_uuid": "AA-11"}
+    first, second = sorted(
+        {o["category_hkey"] for g in w["observation_groups"] for o in g["observations"]}
+    )[:2]
+    r = _ev_resolver(b)
+    r.event_types = {}
+    r.event_type_routes = {
+        ("aa11", first): Route("herders_first", 1, "waypoint_model"),
+        ("aa11", second): Route("base_second", 0, "base"),
+    }
+    r.event_type_variants = {"herders_first": ["herders_first", "herders_other"]}
+    return w, first, second, r
+
+
+def test_each_observation_takes_its_own_route():
+    b = load_bundle(FIXTURE)
+    w, first, second, r = _routed_waypoint(b)
+    plan = build_waypoint(b, w, "seg", NS, r, None)
+    cats = {
+        o["uuid"]: o["category_hkey"]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    }
+    seen = set()
+    for ev in plan.events:
+        smart = ev["event_details"]["smart_"]
+        h = cats[smart["observation_uuid"]]
+        seen.add(h)
+        assert smart["configurable_model_uuid"] == "aa11"
+        if h == first:
+            assert ev["event_type"] == "herders_first"
+            assert smart["event_type_route"] == "waypoint_model"
+            assert smart["event_type_chosen_from"] == ["herders_first", "herders_other"]
+        else:
+            assert h == second and ev["event_type"] == "base_second"
+            assert smart["event_type_route"] == "base"
+            assert "event_type_chosen_from" not in smart
+    assert seen == {first, second}
+    assert sorted(plan.routes) == sorted(
+        "waypoint_model"
+        if cats[e["event_details"]["smart_"]["observation_uuid"]] == first
+        else "base"
+        for e in plan.events
+    )
+    # the collection is the waypoint's, whatever its observations' sets
+    plain = build_waypoint(
+        b, {**w, "configurable_model_uuid": None}, "seg", NS, _ev_resolver(b), None
+    )
+    assert (
+        plan.parent["event_type"] == plain.parent["event_type"] == "incident_collection"
+    )
+    assert plan.parent["id"] == plain.parent["id"]
+
+
+def test_an_observation_without_a_route_is_left_out():
+    b = load_bundle(FIXTURE)
+    w, first, second, r = _routed_waypoint(b)
+    del r.event_type_routes[("aa11", second)]
+    plan = build_waypoint(b, w, "seg", NS, r, None)
+    cats = {
+        o["uuid"]: o["category_hkey"]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    }
+    assert plan.events and {e["event_type"] for e in plan.events} == {"herders_first"}
+    assert sorted(plan.unmapped) == sorted(u for u, h in cats.items() if h != first)
+
+
+def test_without_routes_the_details_are_as_before():
+    b = load_bundle(FIXTURE)
+    w, *_ = _routed_waypoint(b)
+    plan = build_waypoint(b, w, "seg", NS, _ev_resolver(b), None)
+    assert plan.routes == []
+    for ev in plan.events:
+        assert "event_type_route" not in ev["event_details"]["smart_"]
+        assert ev["event_details"]["smart_"]["configurable_model_uuid"] == "aa11"
+    unmarked = build_waypoint(
+        b,
+        {k: v for k, v in w.items() if k != "configurable_model_uuid"},
+        "seg",
+        NS,
+        _ev_resolver(b),
+        None,
+    )
+    assert all(
+        "configurable_model_uuid" not in e["event_details"]["smart_"]
+        for e in unmarked.events
+    )
+
+
+def test_a_left_out_observation_builds_no_event_and_is_not_unmapped():
+    from er_smart_sync.event_type_routes import Route
+
+    b = load_bundle(FIXTURE)
+    w, first, second, r = _routed_waypoint(b)
+    r.event_type_routes[("aa11", second)] = Route(None, 0, "left_out")
+    cats = {
+        o["uuid"]: o["category_hkey"]
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    }
+    plan = build_waypoint(b, w, "seg", NS, r, None)
+    assert plan.unmapped == []
+    assert sorted(plan.left_out) == sorted(u for u, h in cats.items() if h == second)
+    assert {e["event_type"] for e in plan.events} == {"herders_first"}
+    kept = [u for u, h in cats.items() if h == first]
+    # a collection is for the observations that are loaded
+    assert (plan.parent is not None) == (len(kept) > 1)
+    r.event_type_routes[("aa11", first)] = Route(None, -1, "left_out")
+    gone = build_waypoint(b, w, "seg", NS, r, None)
+    assert gone.events == [] and gone.parent is None and len(gone.left_out) == len(cats)

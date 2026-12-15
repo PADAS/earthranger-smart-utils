@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from er_smart_sync.bundle import load_bundle
+from er_smart_sync.event_type_routes import EventTypeSet
 from er_smart_sync.preflight import (
     ALL_CHECKS,
     BLOCKING,
@@ -1132,3 +1133,474 @@ def test_the_form_named_as_the_category_wins_when_a_form_holds_its_name():
     site.event_type_schemas = {other: same, named: same}
     report = run_preflight(site, b, checks=[check_event_types])
     assert report.event_types_map[observed[0]] == named
+
+
+# ── several event type sets: an observation goes to its model's set ──────
+
+HERDERS, RESEARCH, ELSEWHERE = (
+    "aaaaaaaa11114111811100000000aaaa",
+    "bbbbbbbb22224222822200000000bbbb",
+    "cccccccc33334333833300000000cccc",
+)
+
+
+def _hyphenated(m):
+    return f"{m[:8]}-{m[8:12]}-{m[12:16]}-{m[16:20]}-{m[20:]}"
+
+
+SETS = (
+    EventTypeSet(None, "base"),
+    EventTypeSet(HERDERS, "herders"),
+    EventTypeSet(RESEARCH, "research"),
+)
+
+
+def _routed_bundle(tmp_path, models=(HERDERS, None, ELSEWHERE)):
+    """The demo bundle with its waypoints marked in turn with ``models``; a
+    None leaves the waypoint as a bundle written before waypoints named one."""
+
+    def edit(name, doc):
+        if name != "patrols":
+            return
+        i = 0
+        for p in doc["patrols"]:
+            for leg in p["legs"]:
+                for w in leg["waypoints"]:
+                    m = models[i % len(models)]
+                    i += 1
+                    if m is not None:
+                        w["configurable_model_uuid"] = _hyphenated(m)
+
+    return _edited(tmp_path, edit)
+
+
+def _pairs(b):
+    out = {}
+    for w in b.waypoints():
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                m = w.get("configurable_model_uuid")
+                key = (m.replace("-", "") if m else None, o["category_hkey"])
+                out[key] = out.get(key, 0) + 1
+    return out
+
+
+def _set_types(b, base=True):
+    """Every observed category in the base set; the first in both models'
+    sets, the second in herders' alone, the third in research's alone."""
+    o = _observed(b)
+    ets = [{"value": f"base_{category_path(h)}"} for h in o] if base else []
+    ets += [{"value": f"herders_{category_path(h)}"} for h in o[:2]]
+    ets += [{"value": f"research_{category_path(h)}"} for h in (o[0], o[2])]
+    return [{**e, "is_active": True} for e in ets], o
+
+
+def _routed(b, ets, sets=SETS):
+    return run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=sets,
+    )
+
+
+def test_routing_resolves_each_set_and_counts_by_rule(tmp_path):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    report = _routed(b, ets)
+    pairs = _pairs(b)
+    assert report.blocking == [] and report.event_types_map == {}
+    shared, herders_only, research_only = o[0], o[1], o[2]
+    assert report.event_type_routes[(HERDERS, shared)].value == (
+        f"herders_{category_path(shared)}"
+    )
+    assert report.event_type_routes[(HERDERS, shared)].rule == "waypoint_model"
+    assert report.event_type_routes[(None, shared)].rule == "base"
+    assert report.event_type_routes[(None, herders_only)].rule == "category"
+    assert (
+        report.event_type_routes[(HERDERS, research_only)]
+        == (report.event_type_routes[(None, research_only)])
+    )
+    expected = [
+        {"model": None, "prefix": "base", "waypoint_model": 0, "category": 0},
+        {"model": HERDERS, "prefix": "herders", "base": 0},
+        {"model": RESEARCH, "prefix": "research", "waypoint_model": 0, "base": 0},
+    ]
+    expected[0]["base"] = sum(
+        n
+        for (m, h), n in pairs.items()
+        if h not in (herders_only, research_only) and not (m == HERDERS and h == shared)
+    )
+    expected[1]["waypoint_model"] = sum(
+        n for (m, h), n in pairs.items() if m == HERDERS and h in (shared, herders_only)
+    )
+    expected[1]["category"] = sum(
+        n for (m, h), n in pairs.items() if m != HERDERS and h == herders_only
+    )
+    expected[2]["category"] = sum(
+        n for (_, h), n in pairs.items() if h == research_only
+    )
+    assert report.routing["sets"] == [{**row, "left_out": 0} for row in expected]
+    assert report.routing["without_route"] == 0 and report.routing["left_out"] == 0
+    assert report.routing["left_out_models"] == []
+    assert sum(
+        sum(r[k] for k in ("waypoint_model", "category", "base")) for r in expected
+    ) == (sum(pairs.values()))
+    doc = json.loads(render_json(report))
+    assert doc["routing"] == report.routing
+    assert {
+        "model": HERDERS,
+        "category": shared,
+        "set": 1,
+        "rule": "waypoint_model",
+    }.items() <= (
+        next(
+            r
+            for r in doc["event_type_routes"]
+            if r["model"] == HERDERS and r["category"] == shared
+        ).items()
+    )
+    assert "by the waypoint's model" in render_text(report)
+
+
+def test_routing_without_a_base_model_warns_and_does_not_block(tmp_path):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b, base=False)
+    report = _routed(b, ets, SETS[1:])
+    pairs = _pairs(b)
+    assert report.blocking == []
+    (f,) = [f for f in report.warnings if f.code == "observations_without_route"]
+    lost = sum(
+        n
+        for (m, h), n in pairs.items()
+        if h not in (o[1], o[2]) and not (m == HERDERS and h == o[0])
+    )
+    assert report.routing["without_route"] == lost and str(lost) in f.message
+    assert f"{o[3]}: " in " ".join(f.examples) or f.count > len(f.examples)
+
+
+def test_routing_with_a_base_model_blocks_on_a_category_nothing_has(tmp_path):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    ets = [e for e in ets if e["value"] != f"base_{category_path(o[5])}"]
+    report = _routed(b, ets)
+    (f,) = report.blocking
+    assert f.code == "event_types" and "have no active event type" in f.message
+    assert f.count == 1 and o[5] in f.examples[0]
+    assert not [f for f in report.warnings if f.code == "observations_without_route"]
+
+
+def test_routing_warns_for_a_model_that_is_not_loaded(tmp_path):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    report = _routed(b, ets)
+    pairs = _pairs(b)
+    (f,) = [f for f in report.warnings if f.code == "observations_of_unloaded_model"]
+    (u,) = report.routing["unloaded_models"]
+    mine = {h: n for (m, h), n in pairs.items() if m == ELSEWHERE}
+    assert u == {
+        "model": ELSEWHERE,
+        "observations": sum(mine.values()),
+        "category": mine.get(o[1], 0) + mine.get(o[2], 0),
+        "base": sum(n for h, n in mine.items() if h not in (o[1], o[2])),
+        "without_route": 0,
+        "left_out": 0,
+    }
+    assert ELSEWHERE in f.examples[0] and str(u["observations"]) in f.message
+
+
+def test_routing_reads_an_older_bundle_as_unmarked():
+    b = load_bundle(FIXTURE)
+    ets, _ = _set_types(b)
+    report = _routed(b, ets)
+    assert report.blocking == [] and report.routing["unloaded_models"] == []
+    assert {m for m, _ in report.event_type_routes} == {None}
+    assert {r.rule for r in report.event_type_routes.values()} == {"category", "base"}
+
+
+def test_sets_and_prefix_together_are_refused():
+    b = load_bundle(FIXTURE)
+    try:
+        run_preflight(MagicMock(), b, event_type_prefix="base", event_type_sets=SETS)
+    except ValueError as e:
+        assert "not both" in str(e)
+    else:
+        raise AssertionError("accepted")
+
+
+def test_the_widest_variant_counts_as_the_sets_event_type(tmp_path):
+    b = _routed_bundle(tmp_path, models=(HERDERS,))
+    o = _observed(b)
+    head = f"herders_{category_path(o[0])}"
+    wide, narrow = f"{head}_injured_animal_0a1b2c3d", f"{head}_sick_animal_4e5f6a7b"
+    ets = [{"value": f"base_{category_path(h)}", "is_active": True} for h in o] + [
+        {"value": wide, "display": "Injured Animal", "is_active": True},
+        {"value": narrow, "display": "Sick Animal", "is_active": True},
+    ]
+    site = SiteFake(b, event_types=ets)
+    site.event_type_schemas = {
+        wide: _schema(species=_field("sp"), injury=_field("inj")),
+        narrow: _schema(species=_field("sp"), injury=_field("inj", deprecated=True)),
+    }
+    report = run_preflight(site, b, checks=[check_event_types], event_type_sets=SETS)
+    assert report.event_type_routes[(HERDERS, o[0])].value == wide
+    assert report.event_type_variants == {wide: [wide, narrow]}
+    (f,) = report.warnings
+    assert "widest" in f.message and wide in f.examples[0]
+
+
+def test_one_set_resolves_as_it_did_before_the_sets(tmp_path):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    report = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_prefix="base",
+    )
+    assert (
+        report.findings == []
+        and report.routing == {}
+        and report.event_type_routes == {}
+    )
+    assert report.event_types_map[o[0]] == f"base_{category_path(o[0])}"
+    assert "routing" not in json.loads(render_json(report))
+
+
+def test_a_skipped_model_and_a_skipped_category_are_left_out_without_a_finding(
+    tmp_path,
+):
+    b = _routed_bundle(tmp_path)
+    ets, o = _set_types(b)
+    pairs = _pairs(b)
+    shared, herders_only = o[0], o[1]
+    sets = (
+        SETS[0],
+        EventTypeSet(HERDERS, "herders", frozenset({herders_only})),
+        SETS[2],
+    )
+    report = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=sets,
+        skip_models=[_hyphenated(ELSEWHERE)],
+    )
+    assert report.findings == []
+    elsewhere = sum(n for (m, _), n in pairs.items() if m == ELSEWHERE)
+    bound = sum(
+        n for (m, h), n in pairs.items() if h == herders_only and m != ELSEWHERE
+    )
+    assert elsewhere and bound
+    assert report.routing["left_out_models"] == [
+        {"model": ELSEWHERE, "observations": elsewhere}
+    ]
+    assert report.routing["sets"][1]["left_out"] == bound
+    assert report.routing["sets"][1]["category"] == 0
+    assert report.routing["left_out"] == elsewhere + bound
+    assert (
+        report.routing["without_route"] == 0 and report.routing["unloaded_models"] == []
+    )
+    assert report.event_type_routes[(ELSEWHERE, shared)].left_out
+    assert report.event_type_routes[(None, herders_only)].left_out
+    assert report.event_type_routes[(HERDERS, shared)].value.startswith("herders_")
+    doc = json.loads(render_json(report))
+    assert {"model": ELSEWHERE, "category": shared, "event_type": None, "set": -1} == {
+        k: v
+        for k, v in next(
+            r
+            for r in doc["event_type_routes"]
+            if r["model"] == ELSEWHERE and r["category"] == shared
+        ).items()
+        if k != "rule"
+    }
+    assert "left out" in render_text(report)
+
+
+def test_a_category_nothing_has_does_not_block_when_its_observations_are_left_out(
+    tmp_path,
+):
+    b = _routed_bundle(tmp_path, models=(ELSEWHERE,))
+    ets, o = _set_types(b)
+    ets = [e for e in ets if e["value"] != f"base_{category_path(o[5])}"]
+    kw = dict(checks=[check_event_types], event_type_sets=SETS)
+    assert run_preflight(SiteFake(b, event_types=ets), b, **kw).blocking
+    report = run_preflight(
+        SiteFake(b, event_types=ets), b, skip_models=[ELSEWHERE], **kw
+    )
+    assert report.blocking == [] and report.routing["without_route"] == 0
+
+
+def test_permissions_cover_the_event_categories_of_every_set_in_use():
+    b = load_bundle(FIXTURE)
+    observed = _observed(b)
+    model = "a" * 32
+    # set prefixes of no known shape, as a caller that names its own sets gives
+    ets = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True, "category": cat}
+        for h in observed
+        for p, cat in (("base", "cat_base"), ("herders", "cat_herders"))
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    sets = (EventTypeSet(None, "base"), EventTypeSet(model, "herders"))
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=sets,
+    ).findings
+    # unmarked observations of a category one configurable model has go to it
+    assert f.examples == ["cat_herders: add (event category)"] and f.affected_patrols
+    # a set no observation goes to asks for nothing
+    only_base = (EventTypeSet(None, "base"),)
+    assert (
+        run_preflight(
+            SiteFake(b, me=me, event_types=ets),
+            b,
+            checks=[check_permissions],
+            event_type_sets=only_base,
+        ).findings
+        == []
+    )
+    me["permissions"].pop("cat_base")
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=only_base,
+    ).findings
+    assert f.examples == ["cat_base: add (event category)"]
+
+
+def test_an_inactive_type_in_a_models_set_does_not_take_what_the_base_set_has():
+    b = load_bundle(FIXTURE)
+    observed = sorted(_observed(b))
+    model = "a" * 32
+    outside = observed[0]  # not on the model's forms: its type there is inactive
+    ets = [{"value": f"base_{category_path(h)}", "is_active": True} for h in observed]
+    ets += [
+        {"value": f"herders_{category_path(h)}", "is_active": h != outside}
+        for h in observed
+    ]
+    both = (EventTypeSet(None, "base"), EventTypeSet(model, "herders"))
+    r = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=both,
+    )
+    assert (
+        r.event_type_routes[(None, outside)].value == f"base_{category_path(outside)}"
+    )
+    assert r.event_type_routes[(None, observed[1])].set_index == 1
+    # without the base data model it has no route: the model does not have it
+    alone = (EventTypeSet(model, "herders"),)
+    r = run_preflight(
+        SiteFake(b, event_types=ets),
+        b,
+        checks=[check_event_types],
+        event_type_sets=alone,
+    )
+    assert (None, outside) not in r.event_type_routes
+    assert [f.code for f in r.warnings] == ["observations_without_route"]
+
+
+def test_a_permission_names_only_the_patrols_whose_observations_go_to_that_category(
+    tmp_path,
+):
+    def edit(name, doc):  # one patrol's waypoints were recorded with herders
+        if name == "patrols":
+            first = next(
+                p
+                for p in doc["patrols"]
+                if any(
+                    w["observation_groups"]
+                    for leg in p["legs"]
+                    for w in leg["waypoints"]
+                )
+            )
+            for leg in first["legs"]:
+                for w in leg["waypoints"]:
+                    w["configurable_model_uuid"] = _hyphenated(HERDERS)
+
+    b = _edited(tmp_path, edit)
+    o = _observed(b)
+    ets = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True, "category": cat}
+        for h in o
+        for p, cat in (
+            ("base", "cat_base"),
+            ("herders", "cat_herders"),
+            ("research", "cat_research"),
+        )
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    # every category is on two models' sets: an unmarked waypoint's go to the
+    # base set, a waypoint marked with herders to herders'
+    (f,) = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions],
+        event_type_sets=SETS,
+    ).findings
+    # research's set takes nothing: its category is not asked for
+    assert f.examples == ["cat_herders: add (event category)"]
+    marked = {
+        p["uuid"]
+        for p in b.patrols
+        for leg in p["legs"]
+        for w in leg["waypoints"]
+        if w.get("configurable_model_uuid") and w["observation_groups"]
+    }
+    assert len(marked) == 1
+    assert set(f.affected_patrols) == marked
+
+
+def test_a_variant_no_observation_goes_to_asks_for_no_permission():
+    b = load_bundle(FIXTURE)
+    o = _observed(b)
+    ets = [
+        {"value": f"base_{category_path(h)}", "is_active": True, "category": "cat_base"}
+        for h in o
+    ]
+    # the model's set has the first category as two forms' variants, neither
+    # the widest: not a route, so the base set takes its observations
+    ets += [
+        {
+            "value": f"herders_{category_path(o[0])}_{form}",
+            "is_active": True,
+            "category": "cat_herders",
+        }
+        for form in ("ranger_form_0a1b2c3d", "other_form_4e5f6a7b")
+    ]
+    me = {
+        "is_superuser": False,
+        "permissions": {
+            "patrol": ["add", "change", "view"],
+            "eventrelatedsegments": ["add"],
+            "cat_base": ["add"],
+        },
+    }
+    sets = (EventTypeSet(None, "base"), EventTypeSet(HERDERS, "herders"))
+    r = run_preflight(
+        SiteFake(b, me=me, event_types=ets),
+        b,
+        checks=[check_permissions, check_event_types],
+        event_type_sets=sets,
+    )
+    assert all(x.set_index == 0 for x in r.event_type_routes.values())
+    assert [f.code for f in r.findings if f.code == "permissions"] == []

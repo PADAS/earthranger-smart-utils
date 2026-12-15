@@ -18,6 +18,9 @@ er-smart-sync patrol-preflight --bundle work/export/050500/bundle \
 | `--smart-language CODE` | the language the import will use for labels |
 | `--timezone NAME` | the zone you know the site uses; a mismatch with the bundle is blocking |
 | `--event-type-prefix PREFIX` | which data model push to import against when several match (see Event types) |
+| `--event-type-set [CM_UUID=]PREFIX` | a set of event types to route observations across: `PREFIX` for the base data model, `CM_UUID=PREFIX` for a configurable model. Repeatable; in place of `--event-type-prefix` (see Several event type sets) |
+| `--skip-model CM_UUID` | with `--event-type-set`: leave out the observations whose waypoint names this configurable model. Repeatable |
+| `--skip-category [CM_UUID=]HKEY` | with `--event-type-set`: leave out the observations bound for this category of a set; `HKEY` alone is the base data model's. Repeatable |
 | `--event-type-version v1\|v2` | event type API version (default `earthranger.event_type_version`, v2) |
 | `--json` | print the report as JSON: every item of each finding (the text report shows the first 10), the affected patrols, `event_types_map`, the event type each observed category resolves to, and `event_type_variants`, the variant event types a category's type was chosen from |
 
@@ -40,6 +43,8 @@ the other checks still run.
 | `inactive_members` | warning / blocking | retired members (inactive subjects); blocking only for those in no configured member group | see Retired staff |
 | `teams` | blocking | every team a patrol names exists and is active, matched by display or value against the patrol configuration's full team list | add the team under Patrol configuration > Teams |
 | `event_types` | blocking / warning | every SMART category with observations has exactly one event type, active preferred; an inactive match is a warning | push the data model, or pass `--event-type-prefix`; see Event types for the other causes |
+| `observations_without_route` | warning | with `--event-type-set` and no base data model's set: observations that no set has an event type for | they are left out; add the base data model's set to import them |
+| `observations_of_unloaded_model` | warning | with `--event-type-set`: observations whose waypoint names a configurable model that is not among the sets | nothing if intended; they go by category or to the base data model |
 | `leg_span` | warning | legs with SMART's 1970-01-01 placeholder start | nothing; the import keeps only days with evidence |
 | `time_coverage` | warning | leg days whose segments will be whole days | nothing; recorded on the segment |
 | `timezone` | warning / blocking | the bundle's zone was inferred; blocking when `--timezone` disagrees | confirm with `smart.timezone`, or re-export |
@@ -94,6 +99,54 @@ path that happens to end the same way is never matched. When a site holds
 more than one push for the same categories, the match is ambiguous and
 blocks those patrols; pass `--event-type-prefix` with the push to import
 against. The resolved mapping is what `import-patrols` will use.
+
+## Several event type sets
+
+A site can hold several sets of event types for one conservation area: the
+base data model's, and one for each configurable model pushed into a set of
+its own. SMART 8 records on each waypoint the configurable model that
+recorded it, and the bundle carries it (`configurable_model_uuid`). Name the
+sets with `--event-type-set`, once each, and every observation goes to the
+set of the model it belongs to:
+
+1. the waypoint names a configurable model, one of the sets is that model's,
+   and it has an event type for the observation's category;
+2. otherwise exactly one configurable model's set has an event type for the
+   category;
+3. otherwise the base data model's set has one.
+
+A category that two or more of the configurable models have is not given to
+either without the waypoint's word: it goes to the base data model. A
+waypoint whose model is not among the sets counts as naming none, and the
+report says how many observations that is (`observations_of_unloaded_model`).
+Waypoints recorded before SMART 8, and every waypoint of a bundle exported
+before the bundle carried the model, name none.
+
+```sh
+er-smart-sync patrol-preflight --bundle ./bundle --config sync.yaml \
+  --event-type-set smart-ca-import \
+  --event-type-set 6f1c0e9a-2b7d-4c55-9d0e-3a4b5c6d7e8f=herders
+```
+
+Each set is resolved as a single one is: one exact match, or the widest
+variant. With the base data model's set among them, a category that still has
+no event type is blocking, as it is for one set. Without it, the observations
+are left out of the import and the report counts them
+(`observations_without_route`).
+
+**Choosing what is imported.** Where an observation goes and whether it is
+imported are separate choices. `--skip-model` leaves out the observations of
+the waypoints that name a model: they are not routed elsewhere. `--skip-category`
+leaves out the observations the rule sends to one category of one set; the
+event type stays on the site. `import-patrols` does not create a patrol whose
+every observation is left out, nor its track, and likewise an independent
+incident. Neither option raises a finding.
+
+The text report ends with the number of observations each rule sent to each
+set, and how many are left out by choice. `--json` adds `routing` (those counts, the observations without an event
+type, those left out by choice, and the models that are not among the sets) and `event_type_routes`
+(the event type for each waypoint model and category). `event_types_map` is
+then empty, and `event_type_variants` is keyed by event type.
 
 A blocking finding that names no patrols, such as a timezone mismatch or a
 check that could not run, blocks every patrol. A missing event-category

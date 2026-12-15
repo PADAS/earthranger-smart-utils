@@ -532,3 +532,95 @@ def test_without_a_fetcher_a_file_the_bundle_lacks_is_missing_as_before(tmp_path
     assert (
         res.counts["attachments_missing"] == 2 and res.counts["attachments_posted"] == 1
     ), "the one removed here, and the demo bundle's own"
+
+
+def test_an_incident_is_routed_by_its_model(tmp_path):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    d = with_incidents(tmp_path, patrols=False)
+    doc = json.loads((d / "incidents.json").read_text())
+    for i, w in enumerate(doc["incidents"]):
+        w["configurable_model_uuid"] = (
+            "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa" if i == 0 else None
+        )
+    (d / "incidents.json").write_text(json.dumps(doc))
+    b = load_bundle(d)
+    cats = sorted(b.observed_category_hkeys())
+    types = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True}
+        for h in cats
+        for p in ("base", "herders", "research")
+    ]
+    api = site(b)
+    api.event_types = types
+    sets = (
+        EventTypeSet(None, "base"),
+        EventTypeSet("aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", "herders"),
+        EventTypeSet("bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb", "research"),
+    )
+    r = run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=ImportLedger(tmp_path / "ledger.json", "site|ca"),
+        opts=ImportOptions(timezone="Africa/Libreville", event_type_sets=sets),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(api, b, checks=[check_event_types], event_type_sets=sets),
+    )
+    assert not r.incidents_failed and r.counts["events_route_waypoint_model"] >= 1
+    first = doc["incidents"][0]["uuid"]
+    for e in api.events.values():
+        if e["event_type"] == "incident_collection":
+            continue
+        smart = e["event_details"]["smart_"]
+        mine = smart["waypoint_uuid"] == first
+        assert e["event_type"].startswith("herders_" if mine else "base_")
+        assert smart["event_type_route"] == ("waypoint_model" if mine else "base")
+
+
+def test_an_incident_whose_observations_are_all_left_out_is_not_written(tmp_path):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    model = "cccccccc-3333-4333-8333-cccccccccccc"
+    d = with_incidents(tmp_path, patrols=False)
+    doc = json.loads((d / "incidents.json").read_text())
+    for i, w in enumerate(doc["incidents"]):
+        w["configurable_model_uuid"] = model if i == 0 else None
+    (d / "incidents.json").write_text(json.dumps(doc))
+    b = load_bundle(d)
+    api = site(b)
+    api.event_types = [
+        {"value": f"base_{category_path(h)}", "is_active": True}
+        for h in b.observed_category_hkeys()
+    ]
+    sets = (EventTypeSet(None, "base"),)
+    r = run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=ImportLedger(tmp_path / "ledger.json", "site|ca"),
+        opts=ImportOptions(
+            timezone="Africa/Libreville", event_type_sets=sets, skip_models=(model,)
+        ),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(
+            api,
+            b,
+            checks=[check_event_types],
+            event_type_sets=sets,
+            skip_models=(model,),
+        ),
+    )
+    first = doc["incidents"][0]["uuid"]
+    assert not r.incidents_failed and first not in r.incidents_imported
+    assert len(r.incidents_imported) == len(doc["incidents"]) - 1
+    assert r.counts["incidents_left_out"] == 1
+    assert all(
+        e["event_details"]["smart_"]["waypoint_uuid"] != first
+        for e in api.events.values()
+        if "smart_" in e.get("event_details", {})
+    )

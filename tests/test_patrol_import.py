@@ -1225,3 +1225,313 @@ def test_a_smart_shape_that_is_not_a_polygon_is_counted_with_the_triangles(tmp_p
         if e["event_details"]["smart_"]["synthetic_geometry_reason"] == "not_a_polygon"
     ]
     assert ev["event_details"]["smart_"]["observation_uuid"] == obs_uuid
+
+
+# ── several event type sets ──────────────────────────────────────────────
+
+
+def test_the_import_counts_events_by_route(tmp_path):
+    """Two sets: the base data model's has every category, a configurable
+    model's has one. Waypoints marked with the model send that category to
+    its set; the same category on an unmarked waypoint is the model's alone,
+    so it goes there too; everything else goes to the base set."""
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = sorted(b.observed_category_hkeys())
+    own = cats[0]
+    marked = 0
+    for i, w in enumerate(b.waypoints()):
+        if i % 2 == 0:
+            w["configurable_model_uuid"] = "AA-11"
+    expect = Counter()
+    for w in b.waypoints():
+        for g in w["observation_groups"]:
+            for o in g["observations"]:
+                if o["category_hkey"] != own:
+                    expect["base"] += 1
+                elif w.get("configurable_model_uuid"):
+                    expect["waypoint_model"] += 1
+                else:
+                    expect["category"] += 1
+    assert expect["waypoint_model"] and expect["category"] and expect["base"]
+    types = [{"value": f"base_{category_path(h)}", "is_active": True} for h in cats]
+    types.append({"value": f"herders_{category_path(own)}", "is_active": True})
+    api = FakeAPI(b, event_types=types)
+    sets = (EventTypeSet(None, "base"), EventTypeSet("aa11", "herders"))
+    led = ImportLedger(tmp_path / "ledger.json", "site|ca")
+    r = run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=led,
+        opts=ImportOptions(timezone="Africa/Libreville", event_type_sets=sets),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(api, b, checks=[check_event_types], event_type_sets=sets),
+    )
+    assert r.exit_code == 0 and not r.failed
+    assert r.report.routing["sets"][1]["waypoint_model"] == expect["waypoint_model"]
+    for rule in ("waypoint_model", "category", "base"):
+        assert r.counts[f"events_route_{rule}"] == expect[rule], rule
+    assert r.counts["observations_unmapped"] == 0
+    by_type = Counter(
+        e["event_type"].split("_")[0]
+        for e in api.events.values()
+        if e["event_type"] != "incident_collection"
+    )
+    assert by_type == {
+        "herders": expect["waypoint_model"] + expect["category"],
+        "base": expect["base"],
+    }
+
+
+def _two_sets(b):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    cats = sorted(b.observed_category_hkeys())
+    types = [
+        {"value": f"{p}_{category_path(h)}", "is_active": True}
+        for h in cats
+        for p in ("base", "herders")
+    ]
+    return FakeAPI(b, event_types=types), EventTypeSet
+
+
+def _run_sets(api, b, tmp_path, sets, **kw):
+    skip = kw.get("skip_models", ())
+    return run_import(
+        api,
+        b,
+        endpoint=ENDPOINT,
+        ledger=ImportLedger(tmp_path / "ledger.json", "site|ca"),
+        opts=ImportOptions(timezone="Africa/Libreville", event_type_sets=sets, **kw),
+        ns=namespace(ENDPOINT, b.ca_uuid),
+        importer_version="t",
+        report=run_preflight(
+            api, b, checks=[check_event_types], event_type_sets=sets, skip_models=skip
+        ),
+    )
+
+
+M1, M2 = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", "cccccccc-3333-4333-8333-cccccccccccc"
+
+
+def test_a_patrol_of_a_skipped_model_is_not_loaded_nor_its_track(tmp_path):
+    b = load_bundle(FIXTURE)
+    gone, kept = b.patrols[0], b.patrols[1:]
+    for p in b.patrols:
+        for leg in p["legs"]:
+            for w in leg["waypoints"]:
+                w["configurable_model_uuid"] = M2 if p is gone else M1
+    n_gone = sum(
+        len(g["observations"])
+        for leg in gone["legs"]
+        for w in leg["waypoints"]
+        for g in w["observation_groups"]
+    )
+    assert n_gone
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base"), EventTypeSet(M1, "herders"))
+    r = _run_sets(api, b, tmp_path, sets, skip_models=(M2,))
+    assert r.exit_code == 0 and sorted(r.imported) == sorted(p["uuid"] for p in kept)
+    assert (
+        r.counts["patrols_left_out"] == 1
+        and r.counts["observations_left_out"] == n_gone
+    )
+    assert len(api.patrols) == len(kept)
+    gone_legs = {leg["uuid"] for leg in gone["legs"]}
+    writes = sum(api.calls.values())
+    assert all(
+        e["event_type"].startswith("herders_")
+        for e in api.events.values()
+        if e["event_type"] != "incident_collection"
+    )
+    r2 = _run_sets(api, b, tmp_path, sets, skip_models=(M2,))
+    assert r2.exit_code == 0 and sum(api.calls.values()) == writes
+    assert r2.counts["patrols_left_out"] == 1
+    assert (
+        gone_legs
+    )  # the fake keeps no per-leg record of tracks; the patrol count is the check
+
+
+def test_a_skipped_category_leaves_its_events_out_of_a_patrol_that_is_loaded(tmp_path):
+    b = load_bundle(FIXTURE)
+    cats = Counter(
+        o["category_hkey"]
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    )
+    skip, n = cats.most_common(1)[0]
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base", frozenset({skip})),)
+    r = _run_sets(api, b, tmp_path, sets)
+    assert r.exit_code == 0 and r.counts["observations_left_out"] == n
+    assert r.counts["observations_unmapped"] == 0
+    from er_smart_sync.preflight import category_path
+
+    types = {e["event_type"] for e in api.events.values()}
+    assert f"base_{category_path(skip)}" not in types and len(types) > 1
+
+
+def test_patrols_with_no_observations_follow_their_own_choice(tmp_path):
+    b = load_bundle(FIXTURE)
+    empty = b.patrols[0]
+    for leg in empty["legs"]:
+        leg["waypoints"] = []
+    api, EventTypeSet = _two_sets(b)
+    sets = (EventTypeSet(None, "base"),)
+    bare = {
+        p["uuid"]
+        for p in b.patrols
+        if not any(
+            g["observations"]
+            for leg in p["legs"]
+            for w in leg["waypoints"]
+            for g in w["observation_groups"]
+        )
+    }
+    assert empty["uuid"] in bare
+    r = _run_sets(api, b, tmp_path, sets, skip_patrols_without_observations=True)
+    assert not bare & set(r.imported) and len(r.imported) == len(b.patrols) - len(bare)
+    assert r.counts["patrols_left_out"] == len(bare)
+    assert r.counts["observations_left_out"] == 0
+    api2, _ = _two_sets(b)
+    r = _run_sets(api2, b, tmp_path / "x", sets)
+    assert empty["uuid"] in r.imported and r.counts["patrols_left_out"] == 0
+
+
+def test_history_left_out_by_one_run_is_loaded_by_a_later_run_that_chooses_it(tmp_path):
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = Counter(
+        o["category_hkey"]
+        for w in b.waypoints()
+        for g in w["observation_groups"]
+        for o in g["observations"]
+    )
+    skip, n = cats.most_common(1)[0]
+    of_skip = lambda api: sum(  # noqa: E731
+        1 for e in api.events.values() if e["event_type"] == f"base_{category_path(skip)}"
+    )
+    api, EventTypeSet = _two_sets(b)
+    without = (EventTypeSet(None, "base", frozenset({skip})),)
+    r1 = _run_sets(api, b, tmp_path, without)
+    assert r1.exit_code == 0 and r1.counts["observations_left_out"] == n
+    assert of_skip(api) == 0
+    # the same choice again: nothing is opened again
+    again = _run_sets(api, b, tmp_path, without)
+    assert again.counts["events_created"] == 0 and "patrols_reopened" not in again.counts
+    # the category is now chosen: the patrols that held it back are written again
+    r2 = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base"),))
+    assert r2.exit_code == 0 and not r2.failed and not r2.incidents_failed
+    assert r2.counts["observations_left_out"] == 0
+    assert of_skip(api) == n
+    assert r2.counts["patrols_reopened"] + r2.counts["incidents_reopened"] > 0
+    r3 = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base"),))
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts
+
+
+def _obs_by_patrol(b):
+    """{patrol uuid: the category of each of its observations}."""
+    return {
+        p["uuid"]: [
+            o["category_hkey"]
+            for leg in p["legs"]
+            for w in leg["waypoints"]
+            for g in w["observation_groups"]
+            for o in g["observations"]
+        ]
+        for p in b.patrols
+    }
+
+
+def _types_of(api, prefix):
+    return Counter(
+        e["event_type"] for e in api.events.values() if e["event_type"].startswith(prefix)
+    )
+
+
+def test_observations_without_a_route_are_held_back_and_loaded_once_they_have_one(
+    tmp_path,
+):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    by_patrol = _obs_by_patrol(b)
+    cats = Counter(h for hs in by_patrol.values() for h in hs)
+    own = cats.most_common()[-1][0]  # the one category the model's set has
+    types = [{"value": f"base_{category_path(h)}", "is_active": True} for h in cats]
+    types.append({"value": f"herders_{category_path(own)}", "is_active": True})
+    api = FakeAPI(b, event_types=types)
+    model = (EventTypeSet("aa11", "herders"),)
+    r1 = _run_sets(api, b, tmp_path, model)
+    assert r1.exit_code == 0 and not r1.failed
+    # a patrol none of whose observations has an event type is not created
+    none = {u for u, hs in by_patrol.items() if hs and own not in hs}
+    assert none and r1.counts["patrols_left_out"] == len(none)
+    assert not none & set(r1.imported)
+    assert not _types_of(api, "base_")
+    assert r1.counts["observations_unmapped"] == sum(
+        n for h, n in cats.items() if h != own
+    )
+    # the base data model joins: what had no route is written, each once
+    both = (EventTypeSet(None, "base"), *model)
+    r2 = _run_sets(api, b, tmp_path, both)
+    assert r2.exit_code == 0 and not r2.failed
+    assert sum(_types_of(api, "base_").values()) == sum(
+        n for h, n in cats.items() if h != own
+    )
+    assert none <= set(r2.imported)
+    r3 = _run_sets(api, b, tmp_path, both)
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts
+
+
+def test_choosing_what_was_held_back_loads_it_even_when_as_much_is_now_left_out(
+    tmp_path,
+):
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    by_patrol = _obs_by_patrol(b)
+    # a patrol with two categories, as many observations of the one as the other
+    a, other = next(
+        (x, y)
+        for hs in by_patrol.values()
+        for x in sorted(set(hs))
+        for y in sorted(set(hs))
+        if x != y and hs.count(x) == hs.count(y)
+    )
+    api, EventTypeSet = _two_sets(b)
+    _run_sets(api, b, tmp_path, (EventTypeSet(None, "base", frozenset({a})),))
+    assert _types_of(api, "base_")[f"base_{category_path(a)}"] == 0
+    r = _run_sets(api, b, tmp_path, (EventTypeSet(None, "base", frozenset({other})),))
+    assert r.exit_code == 0 and not r.failed
+    total = sum(hs.count(a) for hs in by_patrol.values())
+    assert _types_of(api, "base_")[f"base_{category_path(a)}"] == total
+
+
+def test_what_a_routed_run_held_back_is_loaded_by_a_later_run_with_one_prefix(tmp_path):
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import category_path
+
+    b = load_bundle(FIXTURE)
+    cats = Counter(h for hs in _obs_by_patrol(b).values() for h in hs)
+    a, n = cats.most_common(1)[0]
+    api = FakeAPI(b, event_types=_types(b))
+    held = (EventTypeSet(None, "smart-ca-import", frozenset({a})),)
+    r1 = _run_sets(api, b, tmp_path, held)
+    assert r1.exit_code == 0 and r1.counts["observations_left_out"] >= n
+    of_a = f"smart-ca-import_{category_path(a)}"
+    assert _types_of(api, "smart-ca-import_")[of_a] == 0
+    # the same site and ledger, now with the one prefix and nothing left out
+    r2 = _run(api, b, tmp_path, event_type_prefix="smart-ca-import")
+    assert r2.exit_code == 0 and not r2.failed
+    assert _types_of(api, "smart-ca-import_")[of_a] == n and r2.counts["patrols_reopened"]
+    r3 = _run(api, b, tmp_path, event_type_prefix="smart-ca-import")
+    assert r3.counts["events_created"] == 0 and "patrols_reopened" not in r3.counts

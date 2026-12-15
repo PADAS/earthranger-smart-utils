@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from .bundle import Bundle
 from .choices import sanitize_choice_value, shorten_choice_value
+from .event_type_routes import norm_model
 from .patrol_ids import er_id
 from .patrol_times import DayTimes, LegTimes, fully_timed, leg_times, parse_ts
 from .smart_to_er_patrol_schema import CUSTOM_FIELD_PREFIX, choice_value
@@ -31,6 +32,11 @@ class Resolver:
     # per form of a configurable model), for the categories whose event type
     # was chosen among them (preflight.widest_variant)
     event_type_variants: dict = field(default_factory=dict)
+    # With several sets of event types on the site (preflight's
+    # event_type_sets): (waypoint's configurable model or None, category hkey)
+    # -> its event_type_routes.Route. When set it replaces event_types, and
+    # event_type_variants is keyed by event type.
+    event_type_routes: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -324,6 +330,11 @@ class WaypointPlan:
     # observations whose polygon was left out: their event type is a point
     # type on the site, so the event carries the waypoint's location only
     polygons_dropped: list = field(default_factory=list)
+    # with event type routes: the rule that chose each event's type, in order
+    routes: list = field(default_factory=list)
+    # observations chosen not to be loaded (a LEFT_OUT route): no event, and
+    # not counted with the unmapped ones
+    left_out: list = field(default_factory=list)
 
     def files(self) -> list:
         """(event id, attachments) for each event that has files to carry: an
@@ -373,6 +384,25 @@ def build_waypoint(
     observations = [(g, o) for g in w["observation_groups"] for o in g["observations"]]
     if not observations:
         return None
+    model = norm_model(w.get("configurable_model_uuid"))
+    routed = bool(resolver.event_type_routes)
+    left_out, no_route = [], []
+    if routed:
+        # what the load chose to leave out is as if SMART had not recorded it,
+        # and so is an observation no set has an event type for: the
+        # collection is for the observations that are written
+        kept = []
+        for g, o in observations:
+            chosen = resolver.event_type_routes.get((model, o["category_hkey"]))
+            if chosen is None:
+                no_route.append(o["uuid"])
+            elif chosen.left_out:
+                left_out.append(o["uuid"])
+            else:
+                kept.append((g, o))
+        observations = kept
+        if not observations:
+            return WaypointPlan(w["uuid"], None, [], [], no_route, left_out=left_out)
     base: dict = {"time": w.get("time") or fallback_time}
     if base["time"]:
         # The events API shows sort_at as updated_at and orders the feed by
@@ -401,9 +431,13 @@ def build_waypoint(
             "title": f"SMART {'incident' if incident else 'waypoint'} {w.get('id') or w['uuid']}",
             "event_details": {"smart_": dict(smart)},
         }
-    events, unmapped, own_files, polygons_dropped = [], [], {}, []
+    events, unmapped, own_files, polygons_dropped, routes = [], no_route, {}, [], []
     for g, o in observations:
-        etype = resolver.event_types.get(o["category_hkey"])
+        if routed:
+            chosen = resolver.event_type_routes.get((model, o["category_hkey"]))
+            etype = chosen.value if chosen else None
+        else:
+            etype = resolver.event_types.get(o["category_hkey"])
         if not etype:
             unmapped.append(o["uuid"])
             continue
@@ -417,7 +451,15 @@ def build_waypoint(
             "observation_uuid": o["uuid"],
             "group_uuid": g["uuid"],
         }
-        variants = resolver.event_type_variants.get(o["category_hkey"])
+        if model:
+            # the configurable model SMART recorded the waypoint with
+            details["smart_"]["configurable_model_uuid"] = model
+        if routed:
+            details["smart_"]["event_type_route"] = chosen.rule
+            routes.append(chosen.rule)
+        variants = resolver.event_type_variants.get(
+            etype if routed else o["category_hkey"]
+        )
         if variants:
             # SMART does not record which form an observation was made on: the
             # type is the widest of these, and this lets the events be found
@@ -470,6 +512,8 @@ def build_waypoint(
         unmapped,
         own_files,
         polygons_dropped,
+        routes,
+        left_out,
     )
 
 

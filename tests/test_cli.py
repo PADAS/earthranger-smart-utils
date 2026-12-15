@@ -2940,3 +2940,88 @@ def test_validate_config_still_requires_earthranger_settings():
     )
     assert result.exit_code != 0
     assert "--er-endpoint" in result.output
+
+
+def _preflight_args():
+    return [
+        "patrol-preflight",
+        "--bundle",
+        str(_pd_fixture()),
+        "--er-endpoint",
+        "x.pamdas.org",
+        "--er-token",
+        "t",
+    ]
+
+
+def test_event_type_set_option_is_parsed():
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import PreflightReport
+
+    report = PreflightReport(
+        findings=[],
+        context={"conservation_area": {"id": "SMART", "name": "Demo"}, "patrols": 5},
+    )
+    with (
+        patch("er_smart_sync.cli._make_er_client", return_value=MagicMock()),
+        patch("er_smart_sync.cli.run_preflight", return_value=report) as run,
+    ):
+        ok = CliRunner().invoke(
+            main,
+            _preflight_args()
+            + ["--event-type-set", "base", "--event-type-set", "AA-11=herders"],
+        )
+    assert ok.exit_code == 0, ok.output
+    assert run.call_args.kwargs["event_type_sets"] == (
+        EventTypeSet(None, "base"),
+        EventTypeSet("AA-11", "herders"),
+    )
+    assert run.call_args.kwargs["event_type_prefix"] is None
+
+
+def test_event_type_set_and_prefix_are_refused_together():
+    for command in ("patrol-preflight", "import-patrols"):
+        args = [command] + _preflight_args()[1:]
+        with patch("er_smart_sync.cli._make_er_client", return_value=MagicMock()):
+            bad = CliRunner().invoke(
+                main,
+                args + ["--event-type-set", "base", "--event-type-prefix", "base"],
+            )
+        assert bad.exit_code == 2 and "--event-type-set" in bad.output, bad.output
+    with patch("er_smart_sync.cli._make_er_client", return_value=MagicMock()):
+        bad = CliRunner().invoke(main, _preflight_args() + ["--event-type-set", "=x"])
+    assert bad.exit_code == 2 and "CM_UUID=PREFIX" in bad.output
+
+
+def test_what_history_to_leave_out_is_parsed():
+    from er_smart_sync.event_type_routes import EventTypeSet
+    from er_smart_sync.preflight import PreflightReport
+
+    report = PreflightReport(
+        findings=[],
+        context={"conservation_area": {"id": "SMART", "name": "Demo"}, "patrols": 5},
+    )
+    with (
+        patch("er_smart_sync.cli._make_er_client", return_value=MagicMock()),
+        patch("er_smart_sync.cli.run_preflight", return_value=report) as run,
+    ):
+        ok = CliRunner().invoke(
+            main,
+            _preflight_args()
+            + ["--event-type-set", "base", "--event-type-set", "AA-11=herders"]
+            + ["--skip-model", "cc33", "--skip-category", "water."]
+            + ["--skip-category", "aa11=boma.", "--skip-category", "aa11=den."],
+        )
+    assert ok.exit_code == 0, ok.output
+    assert run.call_args.kwargs["event_type_sets"] == (
+        EventTypeSet(None, "base", frozenset({"water."})),
+        EventTypeSet("AA-11", "herders", frozenset({"boma.", "den."})),
+    )
+    assert run.call_args.kwargs["skip_models"] == ("cc33",)
+    for extra, said in (
+        (["--skip-model", "cc33"], "--event-type-set"),
+        (["--event-type-set", "base", "--skip-category", "zz99=boma."], "zz99"),
+    ):
+        with patch("er_smart_sync.cli._make_er_client", return_value=MagicMock()):
+            bad = CliRunner().invoke(main, _preflight_args() + extra)
+        assert bad.exit_code == 2 and said in bad.output, bad.output
