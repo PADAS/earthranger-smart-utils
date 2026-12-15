@@ -7,11 +7,49 @@ which carry the full commit-level history.
 
 ## Unreleased
 
+## 0.21.0 — 2026-12-14
+
 ### Fixed
 
 **A SMART `LIST` attribute is a single-select field whatever its category allows.** A `LIST` on a category with `ismultiple="true"` became a multi-select field, an array, in both the v1 and the v2 event type. In SMART that flag says the observation can repeat on a waypoint; only an `MLIST` attribute takes several values. `import-patrols` already wrote a `LIST` value as one string, so the field and the imported events disagreed. Now `LIST` is a string field and `MLIST` alone is an array. An event type a site already has keeps its multi-select field until a push that updates event types; `--mode create-only` leaves it. A legacy v1 event type of the old shape is not changed: EarthRanger still cannot migrate it to v2 ("Couldn't determine field type for field"), and the push stops there as before.
 
+## 0.20.1 — 2026-12-11
+
+### Fixed
+
 **A long configurable model name no longer fails the push.** EarthRanger names two permission sets after a new event category's display, and answers 500 ("value too long for type character varying(80)") when the display has more than 46 characters. The display is the category identifier and the model's name, with no limit. A display over 46 characters is now cut and ends with four hex digits of the whole name; a value over 67 characters, the length das stores, is cut the same way with eight. Shorter ones are unchanged, and a category already on the site is found by its value as before.
+
+## 0.20.0 — 2026-12-10
+
+### Added
+
+**History of a category that is on several forms is imported to the widest form.** With `--cm-variant-mode split` a category that a configurable model has on several forms gets one event type per form, and SMART does not record which form an observation was made on. `patrol-preflight` stopped on such a category. It now reads the variants' schemas from the site: when every field they share has the same type and choice list, and one variant has every field and shows every field that any of them shows (and is a polygon type when any of them is), the category's observations are imported as events of that type, and the finding is a warning. Each such event lists the candidate types under `smart_.event_type_chosen_from`. When no variant is the widest the finding is blocking, as before; so it is when a variant's display on the site no longer matches its value. A variant of a category below is no longer counted as a variant of its parent. See [CM variant groups](concepts/cm-variants.md#importing-history-into-split-variants).
+
+## 0.19.0 — 2026-12-10
+
+### Added
+
+**A SMART `POLYGON` attribute becomes the event's geometry.** `datamodel` builds a v2 event type with `geometry_type: "Polygon"` for a category that has an active `POLYGON` attribute, and gives the attribute no field. A push that updates event types makes a point type on the site a polygon type; `--mode create-only` leaves it and reports the difference under `other`. `import-patrols` reads each event type's geometry type from the site. An event of a polygon type carries a GeoJSON `geometry` and no `location`. An observation of such a type that has only a point gets an equilateral triangle around the waypoint, 10 m from the centre to each corner, marked `smart_synthetic: true` in the geometry's properties and `synthetic_geometry: true` in the event's SMART details, which also keep the waypoint's position. When the site's type is a point type the polygon is left out: `patrol-preflight` warns and the import counts `events_polygon_left_out`. The bundle schema accepts `POLYGON` as an attribute type. See [Polygon attributes](concepts/polygon-attributes.md).
+
+## 0.18.0 — 2026-12-09
+
+### Added
+
+**A migrated event sorts by its SMART time.** Each event the patrol and incident import creates now carries `sort_at`, set to the same waypoint or incident time as `time`. EarthRanger shows `sort_at` as the event's `updated_at` and orders the feed by it, so a migrated event no longer sorts by the day of the load. das sets the value to the current time again when a file, a note or a child event is added, so an event with attachments and the parent of a multi-observation waypoint still show the load time. Events a previous run created are not changed.
+
+## 0.17.1 — 2026-12-09
+
+### Fixed
+
+**`inspect-datamodel` and `list-cas` no longer ask for EarthRanger settings.** Neither command reaches EarthRanger, yet both refused to run without `--er-endpoint` and a token or a username and password, so an offline preview needed a placeholder token. Now `inspect-datamodel --from-file dm.xml --ca-identifier ID` runs as it is, and a `--config` file may leave out the `earthranger` block or its endpoint and credentials. Settings inspect does read from that block, such as `event_type_version` and `choices_base_url`, still apply when present. The commands that reach EarthRanger check for the endpoint and credentials as before.
+
+## 0.17.0 — 2026-12-01
+
+### Added
+
+**`patrol-datamodel` says when the roster group it was given is not in the patrol configuration.** The run adds the ranger subjects to the group named with `--roster-group`, and das accepts them as patrol members only when the patrol configuration lists that group, or a group it is nested under, among its member subject groups. When it does not, the checklist now carries a `roster_group_unconfigured` item that names the group and the admin page. Before, the first sign was `patrol-preflight` reporting every member as not on the roster.
+
+## 0.13.0 — 2026-11-19
 
 ### Changed
 
@@ -19,19 +57,7 @@ which carry the full commit-level history.
 
 ### Added
 
-**History of a category that is on several forms is imported to the widest form.** With `--cm-variant-mode split` a category that a configurable model has on several forms gets one event type per form, and SMART does not record which form an observation was made on. `patrol-preflight` stopped on such a category. It now reads the variants' schemas from the site: when every field they share has the same type and choice list, and one variant has every field and shows every field that any of them shows (and is a polygon type when any of them is), the category's observations are imported as events of that type, and the finding is a warning. Each such event lists the candidate types under `smart_.event_type_chosen_from`. When no variant is the widest the finding is blocking, as before; so it is when a variant's display on the site no longer matches its value. A variant of a category below is no longer counted as a variant of its parent. See [CM variant groups](concepts/cm-variants.md#importing-history-into-split-variants).
-
-**A SMART `POLYGON` attribute becomes the event's geometry.** `datamodel` builds a v2 event type with `geometry_type: "Polygon"` for a category that has an active `POLYGON` attribute, and gives the attribute no field. A push that updates event types makes a point type on the site a polygon type; `--mode create-only` leaves it and reports the difference under `other`. `import-patrols` reads each event type's geometry type from the site. An event of a polygon type carries a GeoJSON `geometry` and no `location`. An observation of such a type that has only a point gets an equilateral triangle around the waypoint, 10 m from the centre to each corner, marked `smart_synthetic: true` in the geometry's properties and `synthetic_geometry: true` in the event's SMART details, which also keep the waypoint's position. When the site's type is a point type the polygon is left out: `patrol-preflight` warns and the import counts `events_polygon_left_out`. The bundle schema accepts `POLYGON` as an attribute type. See [Polygon attributes](concepts/polygon-attributes.md).
-
-**A migrated event sorts by its SMART time.** Each event the patrol and incident import creates now carries `sort_at`, set to the same waypoint or incident time as `time`. EarthRanger shows `sort_at` as the event's `updated_at` and orders the feed by it, so a migrated event no longer sorts by the day of the load. das sets the value to the current time again when a file, a note or a child event is added, so an event with attachments and the parent of a multi-observation waypoint still show the load time. Events a previous run created are not changed.
-
-**`patrol-datamodel` says when the roster group it was given is not in the patrol configuration.** The run adds the ranger subjects to the group named with `--roster-group`, and das accepts them as patrol members only when the patrol configuration lists that group, or a group it is nested under, among its member subject groups. When it does not, the checklist now carries a `roster_group_unconfigured` item that names the group and the admin page. Before, the first sign was `patrol-preflight` reporting every member as not on the roster.
-
 **The push reports how the site's event types differ from the model.** The statistics carry `event_type_differences`: one entry for each v2 event type the site has that the push would update, whether the mode updates it or leaves it. An entry names the event type and says what differs: its name, its active state, the fields only the site has (`site_only`), the fields only the model has (`smart_only`), the fields both have with different definitions (`changed`), and anything else (`other`). The CLI's summary prints the number of entries.
-
-### Fixed
-
-**`inspect-datamodel` and `list-cas` no longer ask for EarthRanger settings.** Neither command reaches EarthRanger, yet both refused to run without `--er-endpoint` and a token or a username and password, so an offline preview needed a placeholder token. Now `inspect-datamodel --from-file dm.xml --ca-identifier ID` runs as it is, and a `--config` file may leave out the `earthranger` block or its endpoint and credentials. Settings inspect does read from that block, such as `event_type_version` and `choices_base_url`, still apply when present. The commands that reach EarthRanger check for the endpoint and credentials as before.
 
 ## 0.12.0 — 2026-11-19
 
