@@ -906,7 +906,7 @@ def test_progress_is_reported_per_phase(tmp_path):
     assert [p["phase"] for p in seen] == ["events"] * 6 + ["tracks"] * 6
     assert seen[0]["done"] == 0 and seen[6]["done"] == 0
     assert seen[5]["done"] == seen[-1]["done"] == 5 and seen[-1]["total"] == 5
-    assert set(seen[-1]) == {
+    assert set(seen[5]) == {
         "phase",
         "total",
         "done",
@@ -914,6 +914,35 @@ def test_progress_is_reported_per_phase(tmp_path):
         "already_imported",
         "phase_skipped",
     }
+
+
+def test_the_tracks_phase_reports_its_track_points(tmp_path):
+    # track work goes by points, not patrols: a caller that estimates the time
+    # left from patrols is far out when a few patrols hold most of the points
+    b = load_bundle(FIXTURE)
+    api = FakeAPI(b)
+    seen = []
+    _run(api, b, tmp_path, progress=seen.append)
+    tracks = [p for p in seen if p["phase"] == "tracks"]
+    total = sum(b.tracks.points(p["uuid"]) for p in b.patrols)
+    assert total > 0
+    assert all(p["points_total"] == total for p in tracks)
+    assert tracks[0]["points_done"] == 0 and tracks[-1]["points_done"] == total
+    done = [p["points_done"] for p in tracks]
+    assert done == sorted(done)
+
+
+def test_track_points_leave_out_patrols_whose_tracks_are_done(tmp_path):
+    # a continuation: the points of patrols the phase skips are not work to do
+    b = load_bundle(FIXTURE)
+    api = FakeAPI(b)
+    _run(api, b, tmp_path)
+    seen = []
+    _run(api, b, tmp_path, progress=seen.append)
+    tracks = [p for p in seen if p["phase"] == "tracks"]
+    assert tracks and all(
+        p["points_total"] == 0 and p["points_done"] == 0 for p in tracks
+    )
 
 
 def test_a_phase_reports_the_patrols_it_skipped_from_the_ledger(tmp_path):
