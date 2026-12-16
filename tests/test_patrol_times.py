@@ -195,3 +195,91 @@ def test_real_leg_day_times_still_count():
     )
     (d,) = leg_times(_leg([day]), {}, TZ).days
     assert d.source == "leg_day_times" and d.end.hour == 18
+
+
+# EarthRanger refuses a patrol with a segment whose end is not after its start,
+# and with it every segment, event and track of that patrol.
+
+
+def test_a_leg_that_starts_and_ends_at_one_instant_gets_a_second():
+    # SMART stores such a leg when the transport changed twice in a moment
+    day = _day(
+        "d1", "2020-01-01", "2020-01-01T17:09:47+01:00", "2020-01-01T17:09:47+01:00"
+    )
+    lt = leg_times(_leg([day]), {}, TZ)
+    assert (lt.end - lt.start).total_seconds() == 1
+    assert lt.start == parse_ts("2020-01-01T17:09:47+01:00")
+    assert lt.adjusted == "no_duration"
+
+
+def test_a_leg_timed_by_its_one_waypoint_gets_a_second():
+    wps = [_wp("d1", "2020-01-01T10:00:00+01:00")]
+    lt = leg_times(_leg([_whole("d1", "2020-01-01")], wps), {}, TZ)
+    assert lt.sources == {"2020-01-01": "waypoints"}
+    assert (lt.end - lt.start).total_seconds() == 1
+    assert lt.adjusted == "no_duration"
+
+
+def test_a_leg_day_that_ends_before_it_starts_is_read_the_other_way_round():
+    day = _day(
+        "d1", "2020-01-01", "2020-01-01T18:00:00+01:00", "2020-01-01T09:00:00+01:00"
+    )
+    lt = leg_times(_leg([day]), {}, TZ)
+    assert (lt.start.hour, lt.end.hour) == (9, 18)
+    assert lt.adjusted == "end_before_start"
+
+
+def test_a_leg_with_a_start_before_its_end_is_not_adjusted():
+    day = _day(
+        "d1", "2020-01-01", "2020-01-01T09:00:00+01:00", "2020-01-01T18:00:00+01:00"
+    )
+    assert leg_times(_leg([day]), {}, TZ).adjusted is None
+
+
+BACKWARDS = ("2020-01-01T18:00:00+01:00", "2020-01-01T09:00:00+01:00")
+
+
+def test_a_backwards_day_keeps_its_bounds_around_a_waypoint():
+    # turned round before the waypoint is merged in: merged first, both bounds
+    # fall on the waypoint and the day's recorded times are lost
+    day = _day("d1", "2020-01-01", *BACKWARDS)
+    lt = leg_times(_leg([day], [_wp("d1", "2020-01-01T12:00:00+01:00")]), {}, TZ)
+    assert (lt.start.hour, lt.end.hour) == (9, 18)
+    assert lt.adjusted == "end_before_start"
+
+
+def test_a_backwards_day_keeps_its_bounds_around_a_timed_track():
+    day = _day("d1", "2020-01-01", *BACKWARDS, has_track=True)
+    track = {
+        "leg_day_uuid": "d1",
+        "parts": [
+            {
+                "coordinates": [[0, 0], [1, 1]],
+                "times": ["2020-01-01T12:00:00+01:00", "2020-01-01T13:00:00+01:00"],
+            }
+        ],
+    }
+    lt = leg_times(_leg([day]), tracks_by_day([track]), TZ)
+    assert (lt.start.hour, lt.end.hour) == (9, 18)
+    assert lt.adjusted == "end_before_start"
+
+
+def test_a_day_of_one_instant_makes_room_for_its_untimed_track():
+    # the track's points are spread over the day: with no room they would all
+    # take one time, and EarthRanger keeps one point per source and time
+    day = _day(
+        "d1",
+        "2020-01-01",
+        "2020-01-01T10:00:00+01:00",
+        "2020-01-01T10:00:00+01:00",
+        has_track=True,
+    )
+    track = {
+        "leg_day_uuid": "d1",
+        "parts": [{"coordinates": [[i, i] for i in range(5)]}],
+    }
+    lt = leg_times(_leg([day]), tracks_by_day([track]), TZ)
+    (d,) = lt.days
+    assert (d.end - d.start).total_seconds() == 4  # a second between points
+    assert (lt.start, lt.end) == (d.start, d.end)
+    assert lt.adjusted == "no_duration"

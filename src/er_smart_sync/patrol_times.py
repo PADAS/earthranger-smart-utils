@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date as Date
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -21,6 +21,8 @@ class DayTimes:
     end: datetime
     source: str
     track_times: str | None = None
+    reversed: bool = False  # SMART had the end before the start
+    widened: bool = False  # one instant, given room for its untimed track
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,9 @@ class LegTimes:
     days: tuple
     start: datetime | None
     end: datetime | None
+    # why start and end are not as SMART gave them: "end_before_start" (a day
+    # read the other way round) or "no_duration" (the leg was one instant)
+    adjusted: str | None = None
 
     @property
     def sources(self) -> dict:
@@ -85,12 +90,15 @@ def _own_times(day: dict, trust: bool) -> tuple | None:
     start, end = parse_ts(day["start"]), parse_ts(day["end"])
     if (start.time(), end.time()) == WHOLE_DAY:
         return None
-    return start, end
+    # entered with its end before its start: turned round here, before a
+    # track or waypoint is merged in, so both recorded bounds are kept
+    return min(start, end), max(start, end)
 
 
 def _day(day: dict, tracks: list, wp_times: list, tz: ZoneInfo, trust: bool):
     timed = _track_times(tracks)
     own = _own_times(day, trust)
+    backwards = bool(own) and parse_ts(day["end"]) < parse_ts(day["start"])
     if timed:
         source, lo, hi = "track", timed[0], timed[-1]
     elif own:
@@ -103,11 +111,25 @@ def _day(day: dict, tracks: list, wp_times: list, tz: ZoneInfo, trust: bool):
         lo, hi = min(lo, own[0]), max(hi, own[1])
     if source == "leg_day_times" and wp_times:
         lo, hi = min(lo, wp_times[0]), max(hi, wp_times[-1])
+    # untimed track points are spread over the day: a day of one instant
+    # would give them all one time, and das keeps one point per source and
+    # time. A second between points keeps every one.
+    untimed = sum(
+        len(p.get("coordinates") or [])
+        for t in tracks
+        if not fully_timed(t)
+        for p in t.get("parts") or []
+    )
+    widened = hi <= lo and untimed > 1
+    if widened:
+        hi = lo + timedelta(seconds=untimed - 1)
     if any(not fully_timed(t) for t in tracks):
         track_times = "interpolated"
     else:
         track_times = "recorded" if timed else None
-    return DayTimes(day["uuid"], day["date"], lo, hi, source, track_times)
+    return DayTimes(
+        day["uuid"], day["date"], lo, hi, source, track_times, backwards, widened
+    )
 
 
 def leg_times(leg: dict, by_day: dict, tz: ZoneInfo) -> LegTimes:
@@ -136,4 +158,13 @@ def leg_times(leg: dict, by_day: dict, tz: ZoneInfo) -> LegTimes:
         days = [DayTimes(None, leg["start_date"], lo, hi, "date_only")]
     if not days:
         return LegTimes((), None, None)
-    return LegTimes(tuple(days), min(d.start for d in days), max(d.end for d in days))
+    start, end = min(d.start for d in days), max(d.end for d in days)
+    adjusted = "end_before_start" if any(d.reversed for d in days) else None
+    if any(d.widened for d in days):
+        adjusted = "no_duration"
+    if end <= start:
+        # one instant: a leg SMART opened and closed at once, or one timed by
+        # its only waypoint. EarthRanger refuses a segment that does not end
+        # after it starts, and the whole patrol with it.
+        end, adjusted = start + timedelta(seconds=1), "no_duration"
+    return LegTimes(tuple(days), start, end, adjusted)

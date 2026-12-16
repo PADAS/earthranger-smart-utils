@@ -958,3 +958,53 @@ def test_a_left_out_observation_builds_no_event_and_is_not_unmapped():
     r.event_type_routes[("aa11", first)] = Route(None, -1, "left_out")
     gone = build_waypoint(b, w, "seg", NS, r, None)
     assert gone.events == [] and gone.parent is None and len(gone.left_out) == len(cats)
+
+
+def test_a_segment_whose_times_were_adjusted_says_so():
+    b = load_bundle(FIXTURE)
+    p = b.patrols[0]
+    leg = p["legs"][0]
+    leg["days"] = leg["days"][:1]
+    for d in leg["days"]:
+        d["start"] = d["end"] = f"{d['date']}T10:00:00+01:00"
+    leg["waypoints"] = []
+    plan = build_patrol(b, p, NS, _resolver(b), TZ, {}, "test")
+    seg = plan.patrol["patrol_segments"][0]
+    assert seg["time_range"]["start_time"] < seg["time_range"]["end_time"]
+    assert seg["segment_details"]["smart_"]["time_range"] == "no_duration"
+    other = build_patrol(b, b.patrols[1], NS, _resolver(b), TZ, {}, "test")
+    assert "time_range" not in other.patrol["patrol_segments"][0]["segment_details"]["smart_"]
+
+
+def test_an_untimed_track_on_a_day_of_one_instant_keeps_every_point():
+    day = {
+        "uuid": "d1",
+        "date": "2020-01-01",
+        "start_time": None,
+        "end_time": None,
+        "rest_minutes": None,
+        "start": "2020-01-01T08:00:00+01:00",
+        "end": "2020-01-01T08:00:00+01:00",
+        "has_track": True,
+    }
+    leg = {
+        "uuid": "L",
+        "id": "1",
+        "placeholder_dates": False,
+        "start_date": "2020-01-01",
+        "end_date": "2020-01-01",
+        "days": [day],
+        "waypoints": [],
+        "members": [{"employee_uuid": "m1", "leader": True, "pilot": False}],
+    }
+    track = {
+        "uuid": "t",
+        "leg_day_uuid": "d1",
+        "parts": [{"coordinates": [[0, 0], [1, 1], [2, 2], [3, 3]]}],
+    }
+    by_day = tracks_by_day([track])
+    (batch,) = build_track_batches(leg, leg_times(leg, by_day, TZ), by_day)
+    times = [o["recorded_at"] for o in batch.observations]
+    assert len(set(times)) == 4
+    assert times[0] == "2020-01-01T08:00:00+01:00"
+    assert times[-1] == "2020-01-01T08:00:03+01:00"

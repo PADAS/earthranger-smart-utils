@@ -97,6 +97,8 @@ def segment_details(
     }
     if any(day.track_times == "interpolated" for day in lt.days):
         prov["track_times"] = "interpolated"
+    if lt.adjusted:
+        prov["time_range"] = lt.adjusted
     d["smart_"] = prov
     return d
 
