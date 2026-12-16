@@ -867,6 +867,17 @@ def run_import(
             "phase_skipped": 0,
         }
         skips = {p["uuid"] for p in selected if phase_want <= ledger.stages(p["uuid"])}
+        # track work goes by points, not patrols (a few patrols can hold most
+        # of them): the points of the patrols this phase has tracks to write
+        # for, and of those it has been through, for a caller's time left
+        points: dict = {}
+        if phase == "tracks":
+            points = {
+                p["uuid"]: bundle.tracks.points(p["uuid"])
+                for p in selected
+                if p["uuid"] not in skips and "patrol" in ledger.stages(p["uuid"])
+            }
+            tally.update(points_total=sum(points.values()), points_done=0)
 
         def record(outcome):
             uuid, counts, error = outcome
@@ -875,6 +886,8 @@ def run_import(
                 reasons.setdefault(uuid, []).append(error)
             tally["done"] += 1
             tally["phase_skipped"] += 1 if uuid in skips else 0
+            if points:
+                tally["points_done"] += points.get(uuid, 0)
             tally["failed"] += (
                 1 if error or (phase == "tracks" and uuid in reasons) else 0
             )
