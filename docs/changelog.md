@@ -9,7 +9,7 @@ which carry the full commit-level history.
 
 ### Fixed
 
-**A patrol with a leg that does not end after it starts is no longer refused.** EarthRanger answers such a patrol with `start_time must be an earlier date than the end_time` and creates none of it. Three kinds of leg came out that way: one SMART stored with the same start and end, one timed by its only waypoint, and one whose day was entered with the end before the start. The first two now get a segment of one second; the third is read the other way round. `segment_details.smart_.time_range` says which (`no_duration` or `end_before_start`). A patrol an earlier run failed on this is created by the next run.
+**A patrol with a leg that does not end after it starts is no longer refused.** EarthRanger answers such a patrol with `start_time must be an earlier date than the end_time` and creates none of it. Three kinds of leg came out that way: one SMART stored with the same start and end, one timed by its only waypoint, and one whose day was entered with the end before the start. The first two now get a segment of one second, or of a second for each point of a track SMART recorded no times for, so that no two of its points share a time; the third is read the other way round. `segment_details.smart_.time_range` says which (`no_duration` or `end_before_start`). A patrol an earlier run failed on this is created by the next run.
 
 ## 0.22.0 — 2026-12-14
 

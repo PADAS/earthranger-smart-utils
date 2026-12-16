@@ -234,3 +234,52 @@ def test_a_leg_with_a_start_before_its_end_is_not_adjusted():
         "d1", "2020-01-01", "2020-01-01T09:00:00+01:00", "2020-01-01T18:00:00+01:00"
     )
     assert leg_times(_leg([day]), {}, TZ).adjusted is None
+
+
+BACKWARDS = ("2020-01-01T18:00:00+01:00", "2020-01-01T09:00:00+01:00")
+
+
+def test_a_backwards_day_keeps_its_bounds_around_a_waypoint():
+    # turned round before the waypoint is merged in: merged first, both bounds
+    # fall on the waypoint and the day's recorded times are lost
+    day = _day("d1", "2020-01-01", *BACKWARDS)
+    lt = leg_times(_leg([day], [_wp("d1", "2020-01-01T12:00:00+01:00")]), {}, TZ)
+    assert (lt.start.hour, lt.end.hour) == (9, 18)
+    assert lt.adjusted == "end_before_start"
+
+
+def test_a_backwards_day_keeps_its_bounds_around_a_timed_track():
+    day = _day("d1", "2020-01-01", *BACKWARDS, has_track=True)
+    track = {
+        "leg_day_uuid": "d1",
+        "parts": [
+            {
+                "coordinates": [[0, 0], [1, 1]],
+                "times": ["2020-01-01T12:00:00+01:00", "2020-01-01T13:00:00+01:00"],
+            }
+        ],
+    }
+    lt = leg_times(_leg([day]), tracks_by_day([track]), TZ)
+    assert (lt.start.hour, lt.end.hour) == (9, 18)
+    assert lt.adjusted == "end_before_start"
+
+
+def test_a_day_of_one_instant_makes_room_for_its_untimed_track():
+    # the track's points are spread over the day: with no room they would all
+    # take one time, and EarthRanger keeps one point per source and time
+    day = _day(
+        "d1",
+        "2020-01-01",
+        "2020-01-01T10:00:00+01:00",
+        "2020-01-01T10:00:00+01:00",
+        has_track=True,
+    )
+    track = {
+        "leg_day_uuid": "d1",
+        "parts": [{"coordinates": [[i, i] for i in range(5)]}],
+    }
+    lt = leg_times(_leg([day]), tracks_by_day([track]), TZ)
+    (d,) = lt.days
+    assert (d.end - d.start).total_seconds() == 4  # a second between points
+    assert (lt.start, lt.end) == (d.start, d.end)
+    assert lt.adjusted == "no_duration"
