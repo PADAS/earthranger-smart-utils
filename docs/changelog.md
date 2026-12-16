@@ -7,6 +7,10 @@ which carry the full commit-level history.
 
 ## Unreleased
 
+### Added
+
+**The tracks phase reports its track points to `progress=`**: `points_total` and `points_done`, beside the patrol counts. A few patrols can hold most of an export's track points, so a time left worked out from patrols can be several times too long; work it out from the points.
+
 ### Fixed
 
 **A patrol with a leg that does not end after it starts is no longer refused.** EarthRanger answers such a patrol with `start_time must be an earlier date than the end_time` and creates none of it. Three kinds of leg came out that way: one SMART stored with the same start and end, one timed by its only waypoint, and one whose day was entered with the end before the start. The first two now get a segment of one second, or of a second for each point of a track SMART recorded no times for, so that no two of its points share a time; the third is read the other way round. `segment_details.smart_.time_range` says which (`no_duration` or `end_before_start`). A patrol an earlier run failed on this is created by the next run.
