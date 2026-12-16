@@ -7,6 +7,8 @@ which carry the full commit-level history.
 
 ## Unreleased
 
+## 0.23.0 — 2026-12-16
+
 ### Added
 
 **The tracks phase reports its track points to `progress=`**: `points_total` and `points_done`, beside the patrol counts. A few patrols can hold most of an export's track points, so a time left worked out from patrols can be several times too long; work it out from the points.
